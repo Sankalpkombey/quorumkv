@@ -39,6 +39,8 @@ Kinds of file Claude has already explained line by line (Tier 3 first-time rule)
 
 - `go.mod` (2026-12-10)
 - `.proto` file (2026-12-10)
+- Makefile (2026-12-10)
+- gRPC server wiring (`cmd/node/main.go`, 2026-12-10)
 
 ## Written by Claude (Tier 1 exceptions)
 
