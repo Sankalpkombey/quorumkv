@@ -37,7 +37,8 @@ _None yet._
 
 Kinds of file Claude has already explained line by line (Tier 3 first-time rule):
 
-_None yet._
+- `go.mod` (2026-12-10)
+- `.proto` file (2026-12-10)
 
 ## Written by Claude (Tier 1 exceptions)
 

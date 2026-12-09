@@ -1,0 +1,77 @@
+// Client API for quorumkv. Decisions: docs/DECISIONS.md D5.
+syntax = "proto3";
+
+package quorumkv;
+
+option go_package = "github.com/Sankalpkombey/quorumkv/proto/kvpb";
+
+// The answer from the server. gRPC errors are used only when the call
+// itself failed (deadline, connection lost): those outcomes are unknown.
+enum Status {
+  STATUS_UNSPECIFIED = 0; // never sent on purpose; catches a missing field
+  OK = 1;
+  NOT_FOUND = 2;   // Get or Delete on a key that does not exist; CAS without expect_absent on a missing key
+  NOT_LEADER = 3;  // retry at leader_hint (may be empty if unknown)
+  WRONG_GROUP = 4; // this key's shard belongs to another Raft group
+  CAS_FAILED = 5;  // the current value did not match
+}
+
+// Identifies one write so a retry is applied at most once.
+message WriteHeader {
+  string client_id = 1; // stable per client process
+  uint64 seq = 2;       // increases by 1 per new write from this client
+}
+
+service KV {
+  rpc Put(PutRequest) returns (PutResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc CompareAndSet(CompareAndSetRequest) returns (CompareAndSetResponse);
+}
+
+message PutRequest {
+  WriteHeader header = 1;
+  string key = 2;
+  string value = 3;
+}
+
+message PutResponse {
+  Status status = 1;
+  string leader_hint = 2; // gRPC address "host:port", set with NOT_LEADER
+}
+
+message GetRequest {
+  string key = 1;
+}
+
+message GetResponse {
+  Status status = 1;
+  string value = 2; // set only when status is OK
+  string leader_hint = 3;
+}
+
+message DeleteRequest {
+  WriteHeader header = 1;
+  string key = 2;
+}
+
+message DeleteResponse {
+  Status status = 1;
+  string leader_hint = 2;
+}
+
+// Sets key to new_value only if its current value equals expected,
+// or, when expect_absent is true, only if the key does not exist
+// (expected is then ignored).
+message CompareAndSetRequest {
+  WriteHeader header = 1;
+  string key = 2;
+  string expected = 3;
+  bool expect_absent = 4;
+  string new_value = 5;
+}
+
+message CompareAndSetResponse {
+  Status status = 1;
+  string leader_hint = 2;
+}

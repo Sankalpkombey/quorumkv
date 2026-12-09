@@ -29,3 +29,25 @@ reopen these without a reason written here.
 - **Chose:** dedupe table inside the replicated state.
 - **Trade-off:** table grows with clients; fine at this scale. Keeps retries safe
   across leader changes because every replica has the same table.
+
+## D5. Client API shape (`proto/kv.proto`)
+
+- **Status in the response, not gRPC errors.** Every response has a `Status`
+  enum (`OK`, `NOT_FOUND`, `NOT_LEADER`, `WRONG_GROUP`, `CAS_FAILED`) and a
+  `leader_hint`. gRPC errors mean only "the call itself failed".
+  - Rejected: gRPC status codes with error details.
+  - Trade-off: less idiomatic gRPC, but the router and Python can check one field, and
+    "server said no" (a known outcome) never gets mixed up with a timeout (unknown).
+  - `STATUS_UNSPECIFIED = 0` so a missing status is never read as `OK`.
+- **Shared `WriteHeader { client_id, seq }`** in Put, Delete and CompareAndSet.
+  - Rejected: separate top-level fields in each request.
+  - Trade-off: one more nesting level; in return, dedupe and the router treat all writes the same way.
+- **Values are `string`.**
+  - Rejected: `bytes`.
+  - Trade-off: values must be valid UTF-8; in return, logs, Python and history files stay readable.
+- **CompareAndSet has `bool expect_absent`** ("create only if the key doesn't exist").
+  - Rejected: CAS on a missing key always fails; empty `expected` meaning absent
+    (can't tell "missing" from "empty string").
+  - Trade-off: one more case in the FSM and the Porcupine model.
+- **Delete on a missing key returns `NOT_FOUND`.** A retried Delete still gets its
+  original result from the dedupe table, so this is safe.
