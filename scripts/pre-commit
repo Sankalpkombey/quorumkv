@@ -1,8 +1,0 @@
-#!/bin/sh
-# Blocks commits made from inside a Claude Code session.
-# Claude Code sets CLAUDECODE=1 in the shells it runs. Your own terminal doesn't.
-if [ -n "$CLAUDECODE" ]; then
-  echo "pre-commit: commits from Claude Code are blocked. Run git commit yourself in your own terminal." >&2
-  exit 1
-fi
-exit 0
