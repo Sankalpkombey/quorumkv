@@ -4,16 +4,26 @@ export PATH := $(GOBIN):$(PATH)
 
 PROTO_DIR := proto
 PROTO_OUT := proto/kvpb
+VENV := chaos/.venv
 
-.PHONY: proto test
+.PHONY: proto test venv
 
-# Regenerate Go code from proto/kv.proto into proto/kvpb/.
+# Regenerate code from proto/kv.proto: Go into proto/kvpb/, Python into chaos/kvpb/
+# (so scripts can `from kvpb import kv_pb2`).
 proto:
 	mkdir -p $(PROTO_OUT)
 	protoc --proto_path=$(PROTO_DIR) \
 		--go_out=$(PROTO_OUT) --go_opt=paths=source_relative \
 		--go-grpc_out=$(PROTO_OUT) --go-grpc_opt=paths=source_relative \
 		$(PROTO_DIR)/kv.proto
+	$(VENV)/bin/python -m grpc_tools.protoc -Ikvpb=$(PROTO_DIR) \
+		--python_out=chaos --pyi_out=chaos --grpc_python_out=chaos \
+		$(PROTO_DIR)/kv.proto
+
+# Create the Python virtualenv for chaos/ scripts and install its packages.
+venv:
+	python3 -m venv $(VENV)
+	$(VENV)/bin/pip install -r chaos/requirements.txt
 
 # Run all Go unit tests.
 test:
