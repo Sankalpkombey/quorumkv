@@ -8,14 +8,15 @@ VENV := chaos/.venv
 
 .PHONY: proto test venv
 
-# Regenerate code from proto/kv.proto: Go into proto/kvpb/, Python into chaos/kvpb/
-# (so scripts can `from kvpb import kv_pb2`).
+# Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
+# client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
+# command.proto is the internal Raft log format: Go only, clients never see it.
 proto:
 	mkdir -p $(PROTO_OUT)
 	protoc --proto_path=$(PROTO_DIR) \
 		--go_out=$(PROTO_OUT) --go_opt=paths=source_relative \
 		--go-grpc_out=$(PROTO_OUT) --go-grpc_opt=paths=source_relative \
-		$(PROTO_DIR)/kv.proto
+		$(wildcard $(PROTO_DIR)/*.proto)
 	$(VENV)/bin/python -m grpc_tools.protoc -Ikvpb=$(PROTO_DIR) \
 		--python_out=chaos --pyi_out=chaos --grpc_python_out=chaos \
 		$(PROTO_DIR)/kv.proto

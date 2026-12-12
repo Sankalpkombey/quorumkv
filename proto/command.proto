@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package quorumkv;
+
+option go_package = "github.com/Sankalpkombey/quorumkv/proto/kvpb";
+
+enum CommandType {
+    COMMAND_TYPE_UNSPECIFIED = 0;
+    COMMAND_TYPE_PUT = 1;
+    COMMAND_TYPE_DELETE = 2;
+    COMMAND_TYPE_CAS = 3;
+}
+
+message Command {
+    CommandType type = 1;
+    string key = 2;
+    string value = 3;
+    string expected = 4;
+    bool expect_absent = 5;
+    string client_id = 6;
+    uint64 seq = 7;
+}
