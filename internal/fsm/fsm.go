@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"io"
 
 	"github.com/hashicorp/raft"
 	"google.golang.org/protobuf/proto"
@@ -162,3 +163,29 @@ func (s *snapshot) Persist(sink raft.SnapshotSink) error {
 // Release is called when Raft is done with this snapshot. It holds only
 // in-memory copies, which the garbage collector frees, so there is nothing to do.
 func (s *snapshot) Release() {}
+
+func (f *FSM) Restore(r io.ReadCloser) error {
+	defer r.Close()
+
+	var file snapshotFile
+	if err := json.NewDecoder(r).Decode(&file); err != nil {
+		return fmt.Errorf("read snapshot: %w", err)
+	}
+
+	newData := make(map[string]string, len(file.Data))
+	for k, v := range file.Data {
+		newData[k] = v
+	}
+
+	newDedupe := make(map[string]dedupeEntry, len(file.Dedupe))
+	for clientID, e := range file.Dedupe {
+		newDedupe[clientID] = dedupeEntry{seq: e.Seq, result: Result{Status: e.Status, Value: e.Value}}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.data, f.dedupe = newData, newDedupe
+
+	return nil
+}
