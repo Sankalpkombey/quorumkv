@@ -45,3 +45,22 @@ func TestCASExpectAbsentTwoClients(t *testing.T) {
 		t.Fatalf("data[k] = %q, want %q", got, "from-c1")
 	}
 }
+
+func TestDuplicateSeqNotReapplied(t *testing.T) {
+	f := New()
+	put := kvpb.CommandType_COMMAND_TYPE_PUT
+
+	r1 := applyCmd(t, f, &kvpb.Command{Type: put, Key: "k", Value: "v1", ClientId: "c1", Seq: 1})
+	if r1.Status != kvpb.Status_OK {
+		t.Fatalf("c1: got %v, want OK", r1.Status)
+	}
+
+	r2 := applyCmd(t, f, &kvpb.Command{Type: put, Key: "k", Value: "v2", ClientId: "c1", Seq: 1})
+	if r2.Status != kvpb.Status_OK {
+		t.Fatalf("c1 duplicate seq: got %v, want OK", r2.Status)
+	}
+
+	if got := f.data["k"]; got != "v1" {
+		t.Fatalf("data[k] = %q, want %q", got, "v1")
+	}
+}
