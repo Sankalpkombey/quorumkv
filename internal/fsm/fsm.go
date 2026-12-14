@@ -1,6 +1,7 @@
 package fsm
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync"
 
@@ -26,6 +27,28 @@ type FSM struct {
 	data   map[string]string
 	dedupe map[string]dedupeEntry
 }
+
+// snapshot is a frozen copy of the FSM state, taken under the lock in Snapshot().
+// Persist writes it out later, while Apply keeps running.
+type snapshot struct {
+	MapData     map[string]string
+	DedupeTable map[string]dedupeEntry
+}
+
+// snapshotFile is the on-disk JSON format (D6). encoding/json only sees exported
+// fields, so the state is converted into these types before encoding.
+type snapshotFile struct {
+	Data   map[string]string          `json:"data"`
+	Dedupe map[string]dedupeFileEntry `json:"dedupe"`
+}
+
+type dedupeFileEntry struct {
+	Seq    uint64      `json:"seq"`
+	Status kvpb.Status `json:"status"`
+	Value  string      `json:"value"`
+}
+
+var _ raft.FSMSnapshot = (*snapshot)(nil) // compile-time check: *snapshot implements raft.FSMSnapshot
 
 func New() *FSM {
 	return &FSM{
@@ -100,3 +123,42 @@ func (f *FSM) Apply(l *raft.Log) interface{} {
 	f.dedupe[cmd.ClientId] = dedupeEntry{seq: cmd.Seq, result: result}
 	return result
 }
+
+func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	snap := &snapshot{
+		MapData:     make(map[string]string, len(f.data)),
+		DedupeTable: make(map[string]dedupeEntry, len(f.dedupe)),
+	}
+	for k, v := range f.data {
+		snap.MapData[k] = v
+	}
+	for k, v := range f.dedupe {
+		snap.DedupeTable[k] = v
+	}
+	return snap, nil
+}
+
+// Persist writes the snapshot to sink as JSON. On any error it cancels the sink,
+// so Raft discards the half-written snapshot instead of keeping it.
+func (s *snapshot) Persist(sink raft.SnapshotSink) error {
+	file := snapshotFile{
+		Data:   s.MapData,
+		Dedupe: make(map[string]dedupeFileEntry, len(s.DedupeTable)),
+	}
+	for clientID, e := range s.DedupeTable {
+		file.Dedupe[clientID] = dedupeFileEntry{Seq: e.seq, Status: e.result.Status, Value: e.result.Value}
+	}
+
+	if err := json.NewEncoder(sink).Encode(file); err != nil {
+		sink.Cancel()
+		return fmt.Errorf("write snapshot: %w", err)
+	}
+	return sink.Close()
+}
+
+// Release is called when Raft is done with this snapshot. It holds only
+// in-memory copies, which the garbage collector frees, so there is nothing to do.
+func (s *snapshot) Release() {}
