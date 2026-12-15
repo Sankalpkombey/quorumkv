@@ -3,8 +3,8 @@ package fsm
 import (
 	"encoding/json"
 	"fmt"
-	"sync"
 	"io"
+	"sync"
 
 	"github.com/hashicorp/raft"
 	"google.golang.org/protobuf/proto"
@@ -50,6 +50,7 @@ type dedupeFileEntry struct {
 }
 
 var _ raft.FSMSnapshot = (*snapshot)(nil) // compile-time check: *snapshot implements raft.FSMSnapshot
+var _ raft.FSM = (*FSM)(nil)              // compile-time check: *FSM implements raft.FSM
 
 func New() *FSM {
 	return &FSM{
