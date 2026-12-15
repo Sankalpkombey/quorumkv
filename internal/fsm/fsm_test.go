@@ -144,3 +144,42 @@ func TestSnapshotRestoreEqualState(t *testing.T) {
 		t.Errorf("retry of a seq 2 on restored FSM: data[k2] = %q, want %q", got, "v2")
 	}
 }
+
+// Determinism: the same commands applied in the same order to two FSMs give the
+// same results and the same state. Catches Apply depending on clocks, randomness
+// or Go's random map iteration order.
+func TestSameCommandsSameState(t *testing.T) {
+	cmds := []*kvpb.Command{
+		{Type: kvpb.CommandType_COMMAND_TYPE_PUT, Key: "k1", Value: "v1", ClientId: "a", Seq: 1},
+		{Type: kvpb.CommandType_COMMAND_TYPE_PUT, Key: "k2", Value: "v2", ClientId: "a", Seq: 2},
+		{Type: kvpb.CommandType_COMMAND_TYPE_CAS, Key: "k1", Value: "v9", Expected: "v1", ClientId: "b", Seq: 1},
+		{Type: kvpb.CommandType_COMMAND_TYPE_CAS, Key: "k1", Value: "v1", Expected: "x", ClientId: "b", Seq: 2},
+		{Type: kvpb.CommandType_COMMAND_TYPE_CAS, Key: "k3", ExpectAbsent: true, Value: "v3", ClientId: "a", Seq: 3},
+		// Retry: a's seq 3 was the CAS above, so this returns its cached result and does NOT delete k2.
+		{Type: kvpb.CommandType_COMMAND_TYPE_DELETE, Key: "k2", ClientId: "a", Seq: 3},
+		{Type: kvpb.CommandType_COMMAND_TYPE_DELETE, Key: "k2", ClientId: "a", Seq: 4},
+		// Plain retry of seq 4.
+		{Type: kvpb.CommandType_COMMAND_TYPE_DELETE, Key: "k2", ClientId: "a", Seq: 4},
+		// Stale: a is at seq 4, so this returns Err and changes nothing.
+		{Type: kvpb.CommandType_COMMAND_TYPE_PUT, Key: "k1", Value: "stale", ClientId: "a", Seq: 2},
+	}
+
+	f1 := New()
+	f2 := New()
+	for i, cmd := range cmds {
+		r1 := applyCmd(t, f1, cmd)
+		r2 := applyCmd(t, f2, cmd)
+		// Not r1 != r2: each FSM builds its own error value, so two equal
+		// errors are different objects. Compare status and "did it fail".
+		if r1.Status != r2.Status || (r1.Err == nil) != (r2.Err == nil) {
+			t.Errorf("step %d (%v): results differ: f1 = %+v, f2 = %+v", i, cmd, r1, r2)
+		}
+	}
+
+	if !reflect.DeepEqual(f1.data, f2.data) {
+		t.Errorf("FSMs have different data after same commands: got %v, want %v", f2.data, f1.data)
+	}
+	if !reflect.DeepEqual(f1.dedupe, f2.dedupe) {
+		t.Errorf("FSMs have different dedupe tables after same commands: got %v, want %v", f2.dedupe, f1.dedupe)
+	}
+}
