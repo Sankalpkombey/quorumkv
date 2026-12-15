@@ -1,6 +1,7 @@
 package fsm
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/hashicorp/raft"
@@ -62,5 +63,84 @@ func TestDuplicateSeqNotReapplied(t *testing.T) {
 
 	if got := f.data["k"]; got != "v1" {
 		t.Fatalf("data[k] = %q, want %q", got, "v1")
+	}
+}
+
+func TestSnapshotRestoreEqualState(t *testing.T) {
+	f1 := New()
+	put := kvpb.CommandType_COMMAND_TYPE_PUT
+	cas := kvpb.CommandType_COMMAND_TYPE_CAS
+	applyCmd(t, f1, &kvpb.Command{Type: put, Key: "k1", Value: "v1", ClientId: "a", Seq: 1})
+	applyCmd(t, f1, &kvpb.Command{Type: put, Key: "k2", Value: "v2", ClientId: "a", Seq: 2})
+	applyCmd(t, f1, &kvpb.Command{Type: cas, Key: "k1", Expected: "wrong", Value: "x", ClientId: "b", Seq: 1})
+
+	snap, err := f1.Snapshot()
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+
+	store := raft.NewInmemSnapshotStore()
+
+	sink, err := store.Create(raft.SnapshotVersionMax, 1, 1, raft.Configuration{}, 1, nil)
+	if err != nil {
+		t.Fatalf("create snapshot: %v", err)
+	}
+
+	if err := snap.Persist(sink); err != nil {
+		t.Fatalf("persist snapshot: %v", err)
+	}
+
+	snap.Release()
+
+	_, rc, err := store.Open(sink.ID())
+	if err != nil {
+		t.Fatalf("open snapshot: %v", err)
+	}
+
+	f2 := New()
+	if err := f2.Restore(rc); err != nil {
+		t.Fatalf("restore snapshot: %v", err)
+	}
+
+	if !reflect.DeepEqual(f1.data, f2.data) {
+		t.Fatalf("data mismatch after restore: got %v, want %v", f2.data, f1.data)
+	}
+	if !reflect.DeepEqual(f1.dedupe, f2.dedupe) {
+		t.Fatalf("dedupe mismatch after restore: got %v, want %v", f2.dedupe, f1.dedupe)
+	}
+
+	// Sanity check only: this CAS fails whether or not dedupe survived, since
+	// "wrong" never matches. The Put retry below is what proves dedupe survived.
+	casB := &kvpb.Command{
+		Type:     kvpb.CommandType_COMMAND_TYPE_CAS,
+		Key:      "k1",
+		Expected: "wrong",
+		Value:    "x",
+		ClientId: "b",
+		Seq:      1,
+	}
+
+	got := applyCmd(t, f2, casB)
+	if got.Status != kvpb.Status_CAS_FAILED {
+		t.Errorf("retry of b seq 1 on restored FSM: status = %v, want %v", got.Status, kvpb.Status_CAS_FAILED)
+	}
+
+	if !reflect.DeepEqual(f1.data, f2.data) {
+		t.Fatalf("data mismatch after retry on restored FSM: got %v, want %v", f2.data, f1.data)
+	}
+
+	retryA := &kvpb.Command{
+		Type:     kvpb.CommandType_COMMAND_TYPE_PUT,
+		Key:      "k2",
+		Value:    "CHANGED",
+		ClientId: "a",
+		Seq:      2,
+	}
+	if got := applyCmd(t, f2, retryA); got.Status != kvpb.Status_OK {
+		t.Errorf("retry of a seq 2 on restored FSM: status = %v, want cached OK", got.Status)
+	}
+
+	if got := f2.data["k2"]; got != "v2" {
+		t.Errorf("retry of a seq 2 on restored FSM: data[k2] = %q, want %q", got, "v2")
 	}
 }
