@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log/slog"
 	"net"
@@ -26,12 +27,23 @@ func main() {
 	raftAdvertise := flag.String("raft-advertise", "", "Raft address other nodes dial; default: --raft-bind")
 	dataDir := flag.String("data-dir", "data/a1", "folder for raft.db and snapshots")
 	bootstrap := flag.Bool("bootstrap", false, "create a new one-node cluster; only the group's first node, first start")
+	nodesFile := flag.String("nodes", "deploy/nodes.local.json", "node ID -> gRPC address map, for leader hints")
+	join := flag.String("join", "", "gRPC address of any node in the group to join; empty: don't join")
 	flag.Parse()
 	if *raftAdvertise == "" {
 		*raftAdvertise = *raftBind
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("node", *nodeID, "group", *group)
+
+	nodeAddrs, err := store.LoadNodeAddrs(*nodesFile)
+	if err != nil {
+		logger.Error("load node map failed", "err", err)
+		os.Exit(1)
+	}
+	if _, ok := nodeAddrs[*nodeID]; !ok {
+		logger.Warn("this node is missing from the node map; leader hints to it will be empty", "nodes", *nodesFile)
+	}
 
 	st, err := store.New(store.Config{
 		NodeID:        *nodeID,
@@ -40,6 +52,7 @@ func main() {
 		RaftAdvertise: *raftAdvertise,
 		DataDir:       *dataDir,
 		Bootstrap:     *bootstrap,
+		NodeAddrs:     nodeAddrs,
 	})
 	if err != nil {
 		logger.Error("start raft failed", "err", err)
@@ -54,6 +67,18 @@ func main() {
 
 	grpcServer := grpc.NewServer()
 	kvpb.RegisterKVServer(grpcServer, newServer(logger))
+	kvpb.RegisterAdminServer(grpcServer, &adminServer{st: st, logger: logger})
+
+	// ctx is cancelled on shutdown, which stops the join loop.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if *join != "" {
+		go func() {
+			if err := joinCluster(ctx, logger, *join, *nodeID, *raftAdvertise); err != nil {
+				logger.Warn("join stopped", "err", err)
+			}
+		}()
+	}
 
 	// On Ctrl-C or `docker stop`, finish in-flight calls, then exit.
 	stop := make(chan os.Signal, 1)
@@ -61,6 +86,7 @@ func main() {
 	go func() {
 		sig := <-stop
 		logger.Info("shutting down", "signal", sig.String())
+		cancel()
 		grpcServer.GracefulStop()
 	}()
 
