@@ -28,6 +28,8 @@ type Config struct {
 	RaftAdvertise string // how other nodes reach it, e.g. "a1:7000"
 	DataDir       string // raft.db and snapshots/ live here
 	Bootstrap     bool   // only the group's first node, only on its first start
+
+	NodeAddrs map[string]string // node ID -> gRPC address, for leader hints (D10)
 }
 
 // Store is a running Raft node and the FSM it drives.
@@ -35,7 +37,8 @@ type Store struct {
 	Raft *raft.Raft
 	FSM  *fsm.FSM
 
-	bolt *raftboltdb.BoltStore // closed after Raft shuts down
+	bolt      *raftboltdb.BoltStore // closed after Raft shuts down
+	nodeAddrs map[string]string
 }
 
 const (
@@ -107,7 +110,7 @@ func New(cfg Config) (*Store, error) {
 		}
 	}
 
-	return &Store{Raft: r, FSM: f, bolt: bolt}, nil
+	return &Store{Raft: r, FSM: f, bolt: bolt, nodeAddrs: cfg.NodeAddrs}, nil
 }
 
 // Close stops Raft, waits for it to finish, then closes raft.db.
