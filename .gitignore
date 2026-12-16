@@ -4,3 +4,4 @@ docs/
 scripts/
 chaos/.venv/
 __pycache__/
+data/
