@@ -1,6 +1,7 @@
 // Command node runs one quorumkv store node.
 //
-// Phase 1a: a single process with an in-memory map (temporary; Raft comes in Phase 2).
+// Phase 2a: starts a Raft node (internal/store). The gRPC handlers still use the
+// temporary in-memory map until Phase 2b routes writes through raft.Apply.
 package main
 
 import (
@@ -13,15 +14,37 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/Sankalpkombey/quorumkv/internal/store"
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
 
 func main() {
-	addr := flag.String("addr", ":50051", "gRPC listen address")
-	nodeID := flag.String("id", "n1", "node ID, used in logs")
+	addr := flag.String("addr", ":50051", "gRPC listen address (clients, router)")
+	nodeID := flag.String("id", "a1", "node ID, unique within the group")
+	group := flag.String("group", "A", "Raft group name")
+	raftBind := flag.String("raft-bind", "127.0.0.1:7000", "Raft listen address (other nodes)")
+	raftAdvertise := flag.String("raft-advertise", "", "Raft address other nodes dial; default: --raft-bind")
+	dataDir := flag.String("data-dir", "data/a1", "folder for raft.db and snapshots")
+	bootstrap := flag.Bool("bootstrap", false, "create a new one-node cluster; only the group's first node, first start")
 	flag.Parse()
+	if *raftAdvertise == "" {
+		*raftAdvertise = *raftBind
+	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("node", *nodeID)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("node", *nodeID, "group", *group)
+
+	st, err := store.New(store.Config{
+		NodeID:        *nodeID,
+		Group:         *group,
+		RaftBind:      *raftBind,
+		RaftAdvertise: *raftAdvertise,
+		DataDir:       *dataDir,
+		Bootstrap:     *bootstrap,
+	})
+	if err != nil {
+		logger.Error("start raft failed", "err", err)
+		os.Exit(1)
+	}
 
 	lis, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -44,6 +67,12 @@ func main() {
 	logger.Info("listening", "addr", lis.Addr().String())
 	if err := grpcServer.Serve(lis); err != nil {
 		logger.Error("serve failed", "err", err)
+	}
+
+	// Serve has returned, so no handler is running: now stop Raft and close raft.db.
+	if err := st.Close(); err != nil {
+		logger.Error("raft close failed", "err", err)
 		os.Exit(1)
 	}
+	logger.Info("stopped")
 }

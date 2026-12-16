@@ -1,0 +1,119 @@
+// Package store builds one Raft node: the FSM plus Raft's log, stable and
+// snapshot stores and its TCP transport.
+//
+// Phase 2a: setup only. The read/write path (leader checks, raft.Apply,
+// VerifyLeader) is Phase 2b.
+package store
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/raft"
+	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
+
+	"github.com/Sankalpkombey/quorumkv/internal/fsm"
+)
+
+// Config is everything one node needs to start.
+type Config struct {
+	NodeID        string // unique within the group, e.g. "a1"
+	Group         string // Raft group name, e.g. "A"; used in logs
+	RaftBind      string // where Raft listens, e.g. "0.0.0.0:7000"
+	RaftAdvertise string // how other nodes reach it, e.g. "a1:7000"
+	DataDir       string // raft.db and snapshots/ live here
+	Bootstrap     bool   // only the group's first node, only on its first start
+}
+
+// Store is a running Raft node and the FSM it drives.
+type Store struct {
+	Raft *raft.Raft
+	FSM  *fsm.FSM
+
+	bolt *raftboltdb.BoltStore // closed after Raft shuts down
+}
+
+const (
+	snapshotsRetained = 2                // how many snapshot files to keep on disk
+	transportPool     = 3                // pooled TCP connections per peer
+	transportTimeout  = 10 * time.Second // I/O deadline for one Raft RPC
+)
+
+// New opens (or creates) the node's on-disk state and starts Raft.
+func New(cfg Config) (*Store, error) {
+	// hashicorp/raft logs through hclog; JSON keeps it in line with our slog output.
+	logger := hclog.New(&hclog.LoggerOptions{
+		Name:       "raft",
+		Level:      hclog.Info,
+		Output:     os.Stdout,
+		JSONFormat: true,
+	}).With("node", cfg.NodeID, "group", cfg.Group)
+
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+
+	// One BoltDB file serves as both the log store (the entries) and the
+	// stable store (current term and vote, which must survive a restart).
+	bolt, err := raftboltdb.NewBoltStore(filepath.Join(cfg.DataDir, "raft.db"))
+	if err != nil {
+		return nil, fmt.Errorf("open raft.db: %w", err)
+	}
+
+	snaps, err := raft.NewFileSnapshotStoreWithLogger(cfg.DataDir, snapshotsRetained, logger)
+	if err != nil {
+		bolt.Close()
+		return nil, fmt.Errorf("open snapshot store: %w", err)
+	}
+
+	advertise, err := net.ResolveTCPAddr("tcp", cfg.RaftAdvertise)
+	if err != nil {
+		bolt.Close()
+		return nil, fmt.Errorf("resolve raft advertise address %q: %w", cfg.RaftAdvertise, err)
+	}
+	transport, err := raft.NewTCPTransportWithLogger(cfg.RaftBind, advertise, transportPool, transportTimeout, logger)
+	if err != nil {
+		bolt.Close()
+		return nil, fmt.Errorf("start raft transport on %q: %w", cfg.RaftBind, err)
+	}
+
+	rc := raft.DefaultConfig()
+	rc.LocalID = raft.ServerID(cfg.NodeID)
+	rc.Logger = logger
+
+	f := fsm.New()
+	r, err := raft.NewRaft(rc, f, bolt, bolt, snaps, transport)
+	if err != nil {
+		transport.Close()
+		bolt.Close()
+		return nil, fmt.Errorf("start raft: %w", err)
+	}
+
+	if cfg.Bootstrap {
+		// A cluster whose only member is this node. On a restart the data dir
+		// already has state, Raft returns ErrCantBootstrap, and we carry on.
+		boot := raft.Configuration{Servers: []raft.Server{{
+			ID:      rc.LocalID,
+			Address: transport.LocalAddr(),
+		}}}
+		if err := r.BootstrapCluster(boot).Error(); err != nil && !errors.Is(err, raft.ErrCantBootstrap) {
+			r.Shutdown()
+			return nil, fmt.Errorf("bootstrap: %w", err)
+		}
+	}
+
+	return &Store{Raft: r, FSM: f, bolt: bolt}, nil
+}
+
+// Close stops Raft, waits for it to finish, then closes raft.db.
+func (s *Store) Close() error {
+	if err := s.Raft.Shutdown().Error(); err != nil {
+		return fmt.Errorf("raft shutdown: %w", err)
+	}
+	return s.bolt.Close()
+}
