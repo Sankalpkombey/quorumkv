@@ -1,0 +1,26 @@
+// Internal admin API: called by nodes, never by clients or the router.
+// Decisions: docs/DECISIONS.md D9.
+syntax = "proto3";
+
+package quorumkv;
+
+import "kv.proto"; // Status
+
+option go_package = "github.com/Sankalpkombey/quorumkv/proto/kvpb";
+
+service Admin {
+  // Adds a node to this Raft group as a voter. Only the leader can do it;
+  // a follower answers NOT_LEADER with the leader's gRPC address in leader_hint.
+  // Idempotent: a node that is already a voter at the same address gets OK.
+  rpc Join(JoinRequest) returns (JoinResponse);
+}
+
+message JoinRequest {
+  string node_id = 1;   // e.g. "a2"
+  string raft_addr = 2; // the joining node's Raft advertise address, e.g. "a2:7000"
+}
+
+message JoinResponse {
+  Status status = 1;      // OK or NOT_LEADER
+  string leader_hint = 2; // gRPC address, set with NOT_LEADER (may be empty if unknown)
+}
