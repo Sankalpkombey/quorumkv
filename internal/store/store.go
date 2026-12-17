@@ -16,9 +16,15 @@ import (
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Sankalpkombey/quorumkv/internal/fsm"
+	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
+
+// applyEnqueueTimeout limits how long Write waits for Raft to accept a command.
+// It does not limit how long the commit takes.
+const applyEnqueueTimeout = 500 * time.Millisecond
 
 // Config is everything one node needs to start.
 type Config struct {
@@ -119,4 +125,32 @@ func (s *Store) Close() error {
 		return fmt.Errorf("raft shutdown: %w", err)
 	}
 	return s.bolt.Close()
+}
+
+// Write replicates cmd through Raft and returns the FSM's Result once the
+// entry is committed and applied on this node. Raft's errors are wrapped with
+// %w so callers can sort them with errors.Is (see D11).
+func (s *Store) Write(cmd *kvpb.Command) (fsm.Result, error) {
+	// fast path: skip doomed work. Not a guarantee; Error() below catches the rest
+	if s.Raft.State() != raft.Leader {
+		return fsm.Result{}, raft.ErrNotLeader
+	}
+
+	b, err := proto.Marshal(cmd)
+	if err != nil {
+		return fsm.Result{}, fmt.Errorf("marshal command: %w", err)
+	}
+
+	future := s.Raft.Apply(b, applyEnqueueTimeout)
+	if err := future.Error(); err != nil {
+		return fsm.Result{}, fmt.Errorf("apply command: %w", err)
+	}
+
+	resp := future.Response()
+	res, ok := resp.(fsm.Result)
+	if !ok {
+		return fsm.Result{}, fmt.Errorf("unexpected response type: %T", resp)
+	}
+
+	return res, nil
 }
