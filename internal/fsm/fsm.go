@@ -2,6 +2,7 @@ package fsm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -10,6 +11,13 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
+)
+
+// Sentinel errors carried in Result.Err. Apply wraps them with %w and the log
+// index; callers test them with errors.Is.
+var (
+	ErrStaleSeq       = errors.New("stale seq: outcome unknown")
+	ErrInvalidCommand = errors.New("invalid command: unknown type or missing fields")
 )
 
 type Result struct {
@@ -66,7 +74,7 @@ func New() *FSM {
 func (f *FSM) Apply(l *raft.Log) interface{} {
 	var cmd kvpb.Command
 	if err := proto.Unmarshal(l.Data, &cmd); err != nil {
-		return Result{Err: fmt.Errorf("log index %d: decode command: %w", l.Index, err)}
+		return Result{Err: fmt.Errorf("log index %d: %w: %v", l.Index, ErrInvalidCommand, err)}
 	}
 
 	f.mu.Lock()
@@ -80,7 +88,7 @@ func (f *FSM) Apply(l *raft.Log) interface{} {
 		if cmd.Seq < entry.seq {
 			// Late retry of an older write: its result is gone, and applying it
 			// now could overwrite a newer write. Change nothing.
-			return Result{Err: fmt.Errorf("log index %d: stale seq %d, last applied seq is %d", l.Index, cmd.Seq, entry.seq)}
+			return Result{Err: fmt.Errorf("log index %d: seq %d < last %d: %w", l.Index, cmd.Seq, entry.seq, ErrStaleSeq)}
 		}
 	}
 
@@ -117,7 +125,7 @@ func (f *FSM) Apply(l *raft.Log) interface{} {
 
 	default:
 		// Includes COMMAND_TYPE_UNSPECIFIED. Not recorded in dedupe.
-		return Result{Err: fmt.Errorf("log index %d: unknown command type %v", l.Index, cmd.Type)}
+		return Result{Err: fmt.Errorf("log index %d: type %v: %w", l.Index, cmd.Type, ErrInvalidCommand)}
 	}
 
 	// Every applied command is recorded, whatever its status (CAS_FAILED and
