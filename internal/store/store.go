@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -45,12 +46,20 @@ type Store struct {
 
 	bolt      *raftboltdb.BoltStore // closed after Raft shuts down
 	nodeAddrs map[string]string
+	logger    hclog.Logger
+
+	// readyTerm is the term whose barrier has completed; 0 means not ready for reads.
+	// Written only by watchLeadership, read by gRPC goroutines.
+	readyTerm atomic.Uint64
+	// done is closed by Close to stop watchLeadership.
+	done chan struct{}
 }
 
 const (
 	snapshotsRetained = 2                // how many snapshot files to keep on disk
 	transportPool     = 3                // pooled TCP connections per peer
 	transportTimeout  = 10 * time.Second // I/O deadline for one Raft RPC
+	barrierTimeout    = 5 * time.Second  // barrierTimeout limits how long the barrier waits to start (not to finish)
 )
 
 // New opens (or creates) the node's on-disk state and starts Raft.
@@ -116,11 +125,14 @@ func New(cfg Config) (*Store, error) {
 		}
 	}
 
-	return &Store{Raft: r, FSM: f, bolt: bolt, nodeAddrs: cfg.NodeAddrs}, nil
+	s := &Store{Raft: r, FSM: f, bolt: bolt, nodeAddrs: cfg.NodeAddrs, logger: logger, done: make(chan struct{})}
+	go s.watchLeadership()
+	return s, nil
 }
 
 // Close stops Raft, waits for it to finish, then closes raft.db.
 func (s *Store) Close() error {
+	close(s.done) // stop watchLeadership first, so it never calls Barrier on a stopping Raft
 	if err := s.Raft.Shutdown().Error(); err != nil {
 		return fmt.Errorf("raft shutdown: %w", err)
 	}
@@ -153,4 +165,43 @@ func (s *Store) Write(cmd *kvpb.Command) (fsm.Result, error) {
 	}
 
 	return res, nil
+}
+
+// watchLeadership keeps readyTerm in step with leadership (D2). It is the
+// only reader of LeaderCh(): a second reader would split the signals.
+// Every signal clears readyTerm. On becoming leader it runs a Barrier, so the
+// FSM holds every committed entry, and only then marks that term ready.
+func (s *Store) watchLeadership() {
+	ch := s.Raft.LeaderCh()
+	for {
+		select {
+		case <-s.done:
+			return
+		case isLeader := <-ch:
+			// Every leadership change starts from "not ready". While readyTerm
+			// doesn't match the current term, reads are rejected with Unavailable.
+			s.readyTerm.Store(0)
+			if !isLeader {
+				continue
+			}
+
+			// Read the term BEFORE the barrier, so we only ever mark ready a term
+			// whose barrier actually ran.
+			term := s.Raft.CurrentTerm()
+
+			// Wait until every earlier log entry has been applied to the FSM.
+			if err := s.Raft.Barrier(barrierTimeout).Error(); err != nil {
+				s.logger.Warn("read barrier failed", "term", term, "error", err)
+				continue
+			}
+			
+			// Leadership may have been lost, or lost and regained in a newer term,
+			// while the barrier ran. Signals can collapse, so check the actual state.
+			if s.Raft.State() != raft.Leader || s.Raft.CurrentTerm() != term {
+				continue
+			}
+			s.readyTerm.Store(term)
+			s.logger.Info("ready for reads", "term", term)
+		}
+	}
 }
