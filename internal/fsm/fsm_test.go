@@ -183,3 +183,18 @@ func TestSameCommandsSameState(t *testing.T) {
 		t.Errorf("FSMs have different dedupe tables after same commands: got %v, want %v", f2.dedupe, f1.dedupe)
 	}
 }
+
+func TestGetEmptyValueVsMissingKey(t *testing.T) {
+	f := New()
+	put := kvpb.CommandType_COMMAND_TYPE_PUT
+
+	applyCmd(t, f, &kvpb.Command{Type: put, Key: "k1", Value: "", ClientId: "a", Seq: 1})
+
+	if got, ok := f.Get("k1"); !ok || got != "" {
+		t.Errorf("Get(k1) = %q, %v; want \"\", true", got, ok)
+	}
+
+	if got, ok := f.Get("k2"); ok || got != "" {
+		t.Errorf("Get(k2) = %q, %v; want \"\", false", got, ok)
+	}
+}

@@ -198,3 +198,11 @@ func (f *FSM) Restore(r io.ReadCloser) error {
 
 	return nil
 }
+
+func (f *FSM) Get(key string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	
+	v, ok := f.data[key]
+	return v, ok
+}
