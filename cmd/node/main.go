@@ -66,7 +66,7 @@ func main() {
 	}
 
 	grpcServer := grpc.NewServer()
-	kvpb.RegisterKVServer(grpcServer, newServer(logger))
+	kvpb.RegisterKVServer(grpcServer, newServer(logger, st))
 	kvpb.RegisterAdminServer(grpcServer, &adminServer{st: st, logger: logger})
 
 	// ctx is cancelled on shutdown, which stops the join loop.
