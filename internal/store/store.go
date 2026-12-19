@@ -28,6 +28,10 @@ import (
 // It does not limit how long the commit takes.
 const applyEnqueueTimeout = 500 * time.Millisecond
 
+// ErrNotReady means this node is leader but has not finished its per-term
+// read barrier yet (D2). The read changed nothing; the caller retries.
+var ErrNotReady = errors.New("not ready: leader barrier not yet complete")
+
 // Config is everything one node needs to start.
 type Config struct {
 	NodeID        string // unique within the group, e.g. "a1"
@@ -208,4 +212,20 @@ func (s *Store) watchLeadership() {
 			s.logger.Info("ready for reads", "term", term)
 		}
 	}
+}
+
+// Read is the linearizable read path (D2): confirm leadership with a quorum,
+// then confirm this term's barrier has finished, then read local state.
+// The term check must come after VerifyLeader (see D2).
+func (s *Store) Read(key string) (string, bool, error) {
+	if err := s.Raft.VerifyLeader().Error(); err != nil {
+		return "", false, fmt.Errorf("verify leader: %w", err)
+	}
+
+	if ready, cur := s.readyTerm.Load(), s.Raft.CurrentTerm(); ready != cur {
+		return "", false, fmt.Errorf("leader term %d, ready term %d: %w", cur, ready, ErrNotReady)
+	}
+
+	v, ok := s.FSM.Get(key)
+	return v, ok, nil
 }

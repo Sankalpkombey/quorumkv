@@ -35,17 +35,6 @@ func newServer(logger *slog.Logger, st *store.Store) *server {
 	}
 }
 
-func (s *server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	value, ok := s.data[req.Key]
-	if !ok {
-		return &kvpb.GetResponse{Status: kvpb.Status_NOT_FOUND}, nil
-	}
-	return &kvpb.GetResponse{Value: value, Status: kvpb.Status_OK}, nil
-}
-
 func (s *server) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -120,5 +109,30 @@ func (s *server) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutRespon
 		return nil, status.Error(codes.Internal, res.Err.Error())
 	default:
 		return &kvpb.PutResponse{Status: res.Status}, nil
+	}
+}
+
+func (s *server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
+	key := req.GetKey()
+	if key == "" {
+		return nil, status.Error(codes.InvalidArgument, "get needs key")
+	}
+
+	v, ok, err := s.st.Read(key)
+
+	// D2 + D11: a failed read changed nothing, so NOT_LEADER is always safe.
+
+	switch {
+	case errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost):
+		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.st.LeaderHint()}, nil
+	case errors.Is(err, store.ErrNotReady):
+		return nil, status.Error(codes.Unavailable, err.Error())
+	case err != nil:
+		s.logger.Error("get: read failed", "err", err, "key", key)
+		return nil, status.Error(codes.Internal, err.Error())
+	case !ok:
+		return &kvpb.GetResponse{Status: kvpb.Status_NOT_FOUND}, nil
+	default:
+		return &kvpb.GetResponse{Value: v, Status: kvpb.Status_OK}, nil
 	}
 }
