@@ -96,16 +96,20 @@ func New(cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("open snapshot store: %w", err)
 	}
 
-	advertise, err := net.ResolveTCPAddr("tcp", cfg.RaftAdvertise)
-	if err != nil {
+	// The advertise address is stored in the Raft configuration on disk, so it
+	// must be something other nodes can dial: a name or a real IP, never an
+	// empty or "any" host like 0.0.0.0 (D13).
+	host, _, err := net.SplitHostPort(cfg.RaftAdvertise)
+	if err != nil || host == "" || net.ParseIP(host) != nil && net.ParseIP(host).IsUnspecified() {
 		bolt.Close()
-		return nil, fmt.Errorf("resolve raft advertise address %q: %w", cfg.RaftAdvertise, err)
+		return nil, fmt.Errorf("raft advertise address %q must be host:port with a dialable host", cfg.RaftAdvertise)
 	}
-	transport, err := raft.NewTCPTransportWithLogger(cfg.RaftBind, advertise, transportPool, transportTimeout, logger)
+	stream, err := newNameStreamLayer(cfg.RaftBind, cfg.RaftAdvertise)
 	if err != nil {
 		bolt.Close()
 		return nil, fmt.Errorf("start raft transport on %q: %w", cfg.RaftBind, err)
 	}
+	transport := raft.NewNetworkTransportWithLogger(stream, transportPool, transportTimeout, logger)
 
 	rc := raft.DefaultConfig()
 	rc.LocalID = raft.ServerID(cfg.NodeID)
