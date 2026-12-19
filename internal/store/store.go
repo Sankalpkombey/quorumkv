@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,8 +52,10 @@ type Store struct {
 	// readyTerm is the term whose barrier has completed; 0 means not ready for reads.
 	// Written only by watchLeadership, read by gRPC goroutines.
 	readyTerm atomic.Uint64
-	// done is closed by Close to stop watchLeadership.
-	done chan struct{}
+	// done is closed by Close to stop watchLeadership. closeOnce makes a second
+	// Close safe: closing a closed channel panics.
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 const (
@@ -132,7 +135,8 @@ func New(cfg Config) (*Store, error) {
 
 // Close stops Raft, waits for it to finish, then closes raft.db.
 func (s *Store) Close() error {
-	close(s.done) // stop watchLeadership first, so it never calls Barrier on a stopping Raft
+	// Stop watchLeadership first, so it never calls Barrier on a stopping Raft.
+	s.closeOnce.Do(func() { close(s.done) })
 	if err := s.Raft.Shutdown().Error(); err != nil {
 		return fmt.Errorf("raft shutdown: %w", err)
 	}
@@ -194,7 +198,7 @@ func (s *Store) watchLeadership() {
 				s.logger.Warn("read barrier failed", "term", term, "error", err)
 				continue
 			}
-			
+
 			// Leadership may have been lost, or lost and regained in a newer term,
 			// while the barrier ran. Signals can collapse, so check the actual state.
 			if s.Raft.State() != raft.Leader || s.Raft.CurrentTerm() != term {
