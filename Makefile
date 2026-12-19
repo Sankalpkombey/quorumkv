@@ -5,8 +5,9 @@ export PATH := $(GOBIN):$(PATH)
 PROTO_DIR := proto
 PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
+COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv
+.PHONY: proto test venv up down logs client
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -29,3 +30,21 @@ venv:
 # Run all Go unit tests.
 test:
 	go test ./...
+
+# Build the images and start the cluster in the background.
+up:
+	$(COMPOSE) up -d --build
+
+# Stop and remove the containers. Named volumes (each node's raft.db and
+# snapshots) are kept, so the next `make up` restarts the same cluster.
+# To also wipe the data: docker compose -f deploy/compose.yml down -v
+down:
+	$(COMPOSE) down
+
+# Follow the logs of every node.
+logs:
+	$(COMPOSE) logs -f
+
+# Run the Python client inside the network, e.g. make client ARGS="--addr a1:50051 get k1"
+client:
+	$(COMPOSE) run --rm --build client $(ARGS)

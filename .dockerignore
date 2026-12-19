@@ -1,0 +1,10 @@
+# Keep the build context small and free of local state.
+.git
+.claude
+CLAUDE.md
+docs
+scripts
+data
+chaos
+deploy
+**/__pycache__

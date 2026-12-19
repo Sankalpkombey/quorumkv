@@ -1,0 +1,70 @@
+# Group A: three store nodes on one network (D13). Start with `make up`.
+name: quorumkv
+
+# Settings shared by every store node; each service below merges this in
+# with `<<: *node` and adds its own ID, flags, volume and host port.
+x-node: &node
+  build:
+    context: ..          # repo root, so the Dockerfile can COPY cmd/ internal/ proto/
+    dockerfile: Dockerfile
+  image: quorumkv-node
+  networks: [quorum]
+  cap_add: [NET_ADMIN]   # store nodes only: Phase 6 runs iptables/tc inside them
+  restart: "no"          # a crashed node stays down; chaos tests decide restarts
+
+services:
+  a1:
+    <<: *node
+    container_name: a1
+    hostname: a1
+    # --bootstrap on every start is safe: with existing state it is ignored.
+    command: [--id, a1, --group, A, --addr, "0.0.0.0:50051",
+              --raft-bind, "0.0.0.0:7000", --raft-advertise, "a1:7000",
+              --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --bootstrap]
+    volumes:
+      - a1-data:/data
+      - ./nodes.docker.json:/etc/quorumkv/nodes.json:ro
+    ports: ["127.0.0.1:50051:50051"]   # host debugging only; hints use container names
+
+  a2:
+    <<: *node
+    container_name: a2
+    hostname: a2
+    # --join on every start is safe: Join is idempotent (D9).
+    command: [--id, a2, --group, A, --addr, "0.0.0.0:50051",
+              --raft-bind, "0.0.0.0:7000", --raft-advertise, "a2:7000",
+              --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --join, "a1:50051"]
+    volumes:
+      - a2-data:/data
+      - ./nodes.docker.json:/etc/quorumkv/nodes.json:ro
+    ports: ["127.0.0.1:50052:50051"]
+
+  a3:
+    <<: *node
+    container_name: a3
+    hostname: a3
+    command: [--id, a3, --group, A, --addr, "0.0.0.0:50051",
+              --raft-bind, "0.0.0.0:7000", --raft-advertise, "a3:7000",
+              --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --join, "a1:50051"]
+    volumes:
+      - a3-data:/data
+      - ./nodes.docker.json:/etc/quorumkv/nodes.json:ro
+    ports: ["127.0.0.1:50053:50051"]
+
+  # The real client: inside the network, so leader hints (a1:50051) resolve.
+  # Not started by `make up`; run it with `make client ARGS="..."`.
+  client:
+    build: ../chaos
+    image: quorumkv-client
+    networks: [quorum]
+    profiles: [tools]
+
+networks:
+  quorum:
+    driver: bridge
+
+# One named volume per node: raft.db and snapshots survive `make down`.
+volumes:
+  a1-data:
+  a2-data:
+  a3-data:
