@@ -7,7 +7,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up down logs client
+.PHONY: proto test venv up down logs client exp
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -48,3 +48,8 @@ logs:
 # Run the Python client inside the network, e.g. make client ARGS="--addr a1:50051 get k1"
 client:
 	$(COMPOSE) run --rm --build client $(ARGS)
+
+# Run one experiment inside the network, e.g. make exp NAME=write_loop ARGS="..."
+exp:
+	@test -n "$(NAME)" || { echo 'usage: make exp NAME=<script> [ARGS="..."]   (runs chaos/experiments/<script>.py)'; exit 2; }
+	$(COMPOSE) run --rm --build --entrypoint python client experiments/$(NAME).py $(ARGS)

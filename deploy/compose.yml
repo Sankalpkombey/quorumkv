@@ -58,6 +58,8 @@ services:
     image: quorumkv-client
     networks: [quorum]
     profiles: [tools]
+    volumes:
+      - ../chaos:/chaos:ro   # code comes from your checkout, read-only; edits apply on the next run
 
 networks:
   quorum:
