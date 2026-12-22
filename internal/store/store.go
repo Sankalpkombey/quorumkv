@@ -41,6 +41,15 @@ type Config struct {
 	DataDir       string // raft.db and snapshots/ live here
 	Bootstrap     bool   // only the group's first node, only on its first start
 
+	// Snapshot settings (hashicorp/raft defaults: 8192, 120s, 10240).
+	// Every SnapshotInterval (plus random jitter) Raft checks whether at least
+	// SnapshotThreshold entries were added since the last snapshot; if so it
+	// takes one and deletes older log entries, keeping the last TrailingLogs
+	// so a slightly lagging follower can still catch up from the log.
+	SnapshotThreshold uint64
+	SnapshotInterval  time.Duration
+	TrailingLogs      uint64
+
 	NodeAddrs map[string]string // node ID -> gRPC address, for leader hints (D10)
 }
 
@@ -114,6 +123,9 @@ func New(cfg Config) (*Store, error) {
 	rc := raft.DefaultConfig()
 	rc.LocalID = raft.ServerID(cfg.NodeID)
 	rc.Logger = logger
+	rc.SnapshotThreshold = cfg.SnapshotThreshold
+	rc.SnapshotInterval = cfg.SnapshotInterval
+	rc.TrailingLogs = cfg.TrailingLogs
 
 	f := fsm.New()
 	r, err := raft.NewRaft(rc, f, bolt, bolt, snaps, transport)

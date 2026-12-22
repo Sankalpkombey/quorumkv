@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -29,6 +30,9 @@ func main() {
 	bootstrap := flag.Bool("bootstrap", false, "create a new one-node cluster; only the group's first node, first start")
 	nodesFile := flag.String("nodes", "deploy/nodes.local.json", "node ID -> gRPC address map, for leader hints")
 	join := flag.String("join", "", "gRPC address of any node in the group to join; empty: don't join")
+	snapThreshold := flag.Uint64("snapshot-threshold", 8192, "take a snapshot once this many log entries were added since the last one")
+	snapInterval := flag.Duration("snapshot-interval", 120*time.Second, "how often Raft checks whether a snapshot is due (plus random jitter)")
+	trailingLogs := flag.Uint64("trailing-logs", 10240, "log entries kept after a snapshot, so lagging followers can catch up without one")
 	flag.Parse()
 	if *raftAdvertise == "" {
 		*raftAdvertise = *raftBind
@@ -53,6 +57,10 @@ func main() {
 		DataDir:       *dataDir,
 		Bootstrap:     *bootstrap,
 		NodeAddrs:     nodeAddrs,
+
+		SnapshotThreshold: *snapThreshold,
+		SnapshotInterval:  *snapInterval,
+		TrailingLogs:      *trailingLogs,
 	})
 	if err != nil {
 		logger.Error("start raft failed", "err", err)

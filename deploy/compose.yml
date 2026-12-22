@@ -20,6 +20,7 @@ services:
     # --bootstrap on every start is safe: with existing state it is ignored.
     command: [--id, a1, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a1:7000",
+              --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
               --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --bootstrap]
     volumes:
       - a1-data:/data
@@ -33,6 +34,7 @@ services:
     # --join on every start is safe: Join is idempotent (D9).
     command: [--id, a2, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a2:7000",
+              --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
               --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --join, "a1:50051"]
     volumes:
       - a2-data:/data
@@ -45,6 +47,7 @@ services:
     hostname: a3
     command: [--id, a3, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a3:7000",
+              --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
               --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --join, "a1:50051"]
     volumes:
       - a3-data:/data
