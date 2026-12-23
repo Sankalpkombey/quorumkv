@@ -69,6 +69,9 @@ func (s *server) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetRespon
 		return &kvpb.GetResponse{Status: kvpb.Status_NOT_LEADER, LeaderHint: s.st.LeaderHint()}, nil
 	case errors.Is(err, store.ErrNotReady):
 		return nil, status.Error(codes.Unavailable, err.Error())
+	case errors.Is(err, store.ErrWrongGroup):
+		s.logger.Warn("get: wrong group", "err", err)
+		return &kvpb.GetResponse{Status: kvpb.Status_WRONG_GROUP}, nil
 	case err != nil:
 		s.logger.Error("get: read failed", "err", err, "key", key)
 		return nil, status.Error(codes.Internal, err.Error())
@@ -90,6 +93,9 @@ func (s *server) writeReply(op string, cmd *kvpb.Command, res fsm.Result, err er
 		return kvpb.Status_NOT_LEADER, s.st.LeaderHint(), nil
 	case errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrRaftShutdown):
 		return kvpb.Status_STATUS_UNSPECIFIED, "", status.Errorf(codes.Unavailable, "leadership lost or shutdown; outcome unknown: %v", err)
+	case errors.Is(err, store.ErrWrongGroup):
+		s.logger.Warn(op+": wrong group", "err", err, "client_id", cmd.GetClientId(), "seq", cmd.GetSeq())
+		return kvpb.Status_WRONG_GROUP, "", nil
 	case err != nil:
 		s.logger.Error(op+": write failed", "err", err, "client_id", cmd.GetClientId(), "seq", cmd.GetSeq())
 		return kvpb.Status_STATUS_UNSPECIFIED, "", status.Error(codes.Internal, err.Error())

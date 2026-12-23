@@ -33,6 +33,10 @@ const applyEnqueueTimeout = 500 * time.Millisecond
 // read barrier yet (D2). The read changed nothing; the caller retries.
 var ErrNotReady = errors.New("not ready: leader barrier not yet complete")
 
+// ErrWrongGroup means the key's shard belongs to another group (D15). It is
+// checked before Raft, so the request changed nothing on any node.
+var ErrWrongGroup = errors.New("wrong group: this node does not own the key's shard")
+
 // Config is everything one node needs to start.
 type Config struct {
 	NodeID        string // unique within the group, e.g. "a1"
@@ -172,6 +176,11 @@ func (s *Store) Close() error {
 // entry is committed and applied on this node. Raft's errors are wrapped with
 // %w so callers can sort them with errors.Is (see D11).
 func (s *Store) Write(cmd *kvpb.Command) (fsm.Result, error) {
+	// Group first (D15): wrong on every node of this group, so any node answers.
+	if err := s.checkGroup(cmd.GetKey()); err != nil {
+		return fsm.Result{}, err
+	}
+
 	// fast path: skip doomed work. Not a guarantee; Error() below catches the rest
 	if s.Raft.State() != raft.Leader {
 		return fsm.Result{}, raft.ErrNotLeader
@@ -239,6 +248,11 @@ func (s *Store) watchLeadership() {
 // then confirm this term's barrier has finished, then read local state.
 // The term check must come after VerifyLeader (see D2).
 func (s *Store) Read(key string) (string, bool, error) {
+	// Group first (D15): rejects before VerifyLeader's round trip to a majority.
+	if err := s.checkGroup(key); err != nil {
+		return "", false, err
+	}
+
 	if err := s.Raft.VerifyLeader().Error(); err != nil {
 		return "", false, fmt.Errorf("verify leader: %w", err)
 	}
@@ -249,4 +263,14 @@ func (s *Store) Read(key string) (string, bool, error) {
 
 	v, ok := s.FSM.Get(key)
 	return v, ok, nil
+}
+
+// checkGroup returns ErrWrongGroup, wrapped with the key's shard and its
+// owner for the logs, if this node's group does not own the key.
+func (s *Store) checkGroup(key string) error {
+	sh, owner := s.shards.GroupOf(key)
+	if owner != s.group {
+		return fmt.Errorf("%w: key %q is in shard %d, owned by group %q, not %q", ErrWrongGroup, key, sh, owner, s.group)
+	}
+	return nil
 }
