@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Sankalpkombey/quorumkv/internal/fsm"
+	"github.com/Sankalpkombey/quorumkv/internal/shard"
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
 
@@ -50,7 +51,9 @@ type Config struct {
 	SnapshotInterval  time.Duration
 	TrailingLogs      uint64
 
-	NodeAddrs map[string]string // node ID -> gRPC address, for leader hints (D10)
+	// Shards is the static shard map (D15). The store uses this group's node
+	// addresses for leader hints (D10) and the shard owners for WRONG_GROUP.
+	Shards *shard.Map
 }
 
 // Store is a running Raft node and the FSM it drives.
@@ -59,7 +62,9 @@ type Store struct {
 	FSM  *fsm.FSM
 
 	bolt      *raftboltdb.BoltStore // closed after Raft shuts down
-	nodeAddrs map[string]string
+	group     string
+	shards    *shard.Map
+	nodeAddrs map[string]string // this group's node ID -> gRPC address
 	logger    hclog.Logger
 
 	// readyTerm is the term whose barrier has completed; 0 means not ready for reads.
@@ -148,7 +153,7 @@ func New(cfg Config) (*Store, error) {
 		}
 	}
 
-	s := &Store{Raft: r, FSM: f, bolt: bolt, nodeAddrs: cfg.NodeAddrs, logger: logger, done: make(chan struct{})}
+	s := &Store{Raft: r, FSM: f, bolt: bolt, group: cfg.Group, shards: cfg.Shards, nodeAddrs: cfg.Shards.Nodes(cfg.Group), logger: logger, done: make(chan struct{})}
 	go s.watchLeadership()
 	return s, nil
 }

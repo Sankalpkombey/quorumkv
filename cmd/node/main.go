@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/Sankalpkombey/quorumkv/internal/shard"
 	"github.com/Sankalpkombey/quorumkv/internal/store"
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
@@ -28,7 +29,7 @@ func main() {
 	raftAdvertise := flag.String("raft-advertise", "", "Raft address other nodes dial; default: --raft-bind")
 	dataDir := flag.String("data-dir", "data/a1", "folder for raft.db and snapshots")
 	bootstrap := flag.Bool("bootstrap", false, "create a new one-node cluster; only the group's first node, first start")
-	nodesFile := flag.String("nodes", "deploy/nodes.local.json", "node ID -> gRPC address map, for leader hints")
+	shardsFile := flag.String("shards", "deploy/shards.local.json", "shard map: shard -> group, and every group's node gRPC addresses")
 	join := flag.String("join", "", "gRPC address of any node in the group to join; empty: don't join")
 	snapThreshold := flag.Uint64("snapshot-threshold", 8192, "take a snapshot once this many log entries were added since the last one")
 	snapInterval := flag.Duration("snapshot-interval", 120*time.Second, "how often Raft checks whether a snapshot is due (plus random jitter)")
@@ -40,13 +41,14 @@ func main() {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("node", *nodeID, "group", *group)
 
-	nodeAddrs, err := store.LoadNodeAddrs(*nodesFile)
+	shards, err := shard.Load(*shardsFile)
 	if err != nil {
-		logger.Error("load node map failed", "err", err)
+		logger.Error("load shard map failed", "err", err)
 		os.Exit(1)
 	}
-	if _, ok := nodeAddrs[*nodeID]; !ok {
-		logger.Warn("this node is missing from the node map; leader hints to it will be empty", "nodes", *nodesFile)
+	if _, ok := shards.Nodes(*group)[*nodeID]; !ok {
+		logger.Error("this node is not listed under its group in the shard map", "shards", *shardsFile)
+		os.Exit(1)
 	}
 
 	st, err := store.New(store.Config{
@@ -56,7 +58,7 @@ func main() {
 		RaftAdvertise: *raftAdvertise,
 		DataDir:       *dataDir,
 		Bootstrap:     *bootstrap,
-		NodeAddrs:     nodeAddrs,
+		Shards:        shards,
 
 		SnapshotThreshold: *snapThreshold,
 		SnapshotInterval:  *snapInterval,
