@@ -1,4 +1,5 @@
-# Group A: three store nodes on one network (D13). Start with `make up`.
+# Groups A and B: three store nodes each, all on one network (D13, D15).
+# Start with `make up`. Shards 0-3 belong to A, 4-7 to B (shards.docker.json).
 name: quorumkv
 
 # Settings shared by every store node; each service below merges this in
@@ -21,10 +22,10 @@ services:
     command: [--id, a1, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a1:7000",
               --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
-              --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --bootstrap]
+              --data-dir, /data, --shards, /etc/quorumkv/shards.json, --bootstrap]
     volumes:
       - a1-data:/data
-      - ./nodes.docker.json:/etc/quorumkv/nodes.json:ro
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro
     ports: ["127.0.0.1:50051:50051"]   # host debugging only; hints use container names
 
   a2:
@@ -35,10 +36,10 @@ services:
     command: [--id, a2, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a2:7000",
               --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
-              --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --join, "a1:50051"]
+              --data-dir, /data, --shards, /etc/quorumkv/shards.json, --join, "a1:50051"]
     volumes:
       - a2-data:/data
-      - ./nodes.docker.json:/etc/quorumkv/nodes.json:ro
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro
     ports: ["127.0.0.1:50052:50051"]
 
   a3:
@@ -48,13 +49,53 @@ services:
     command: [--id, a3, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a3:7000",
               --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
-              --data-dir, /data, --nodes, /etc/quorumkv/nodes.json, --join, "a1:50051"]
+              --data-dir, /data, --shards, /etc/quorumkv/shards.json, --join, "a1:50051"]
     volumes:
       - a3-data:/data
-      - ./nodes.docker.json:/etc/quorumkv/nodes.json:ro
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro
     ports: ["127.0.0.1:50053:50051"]
 
-  # The real client: inside the network, so leader hints (a1:50051) resolve.
+  b1:
+    <<: *node
+    container_name: b1
+    hostname: b1
+    # Group B: same binary and flags as A; only --group, names and host ports differ.
+    command: [--id, b1, --group, B, --addr, "0.0.0.0:50051",
+              --raft-bind, "0.0.0.0:7000", --raft-advertise, "b1:7000",
+              --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
+              --data-dir, /data, --shards, /etc/quorumkv/shards.json, --bootstrap]
+    volumes:
+      - b1-data:/data
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro
+    ports: ["127.0.0.1:50061:50051"]
+
+  b2:
+    <<: *node
+    container_name: b2
+    hostname: b2
+    command: [--id, b2, --group, B, --addr, "0.0.0.0:50051",
+              --raft-bind, "0.0.0.0:7000", --raft-advertise, "b2:7000",
+              --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
+              --data-dir, /data, --shards, /etc/quorumkv/shards.json, --join, "b1:50051"]
+    volumes:
+      - b2-data:/data
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro
+    ports: ["127.0.0.1:50062:50051"]
+
+  b3:
+    <<: *node
+    container_name: b3
+    hostname: b3
+    command: [--id, b3, --group, B, --addr, "0.0.0.0:50051",
+              --raft-bind, "0.0.0.0:7000", --raft-advertise, "b3:7000",
+              --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",
+              --data-dir, /data, --shards, /etc/quorumkv/shards.json, --join, "b1:50051"]
+    volumes:
+      - b3-data:/data
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro
+    ports: ["127.0.0.1:50063:50051"]
+
+  # The real client: inside the network, so leader hints (a1:50051, b1:50051) resolve.
   # Not started by `make up`; run it with `make client ARGS="..."`.
   client:
     build: ../chaos
@@ -73,3 +114,6 @@ volumes:
   a1-data:
   a2-data:
   a3-data:
+  b1-data:
+  b2-data:
+  b3-data:

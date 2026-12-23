@@ -7,7 +7,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up down logs client exp
+.PHONY: proto test venv up down wipe logs client exp
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -40,6 +40,12 @@ up:
 # To also wipe the data: docker compose -f deploy/compose.yml down -v
 down:
 	$(COMPOSE) down
+
+# Deletes ALL nodes' data, every group at once (D15). Never wipe one node alone:
+# a wiped first node bootstraps a second cluster, and a wiped joiner comes back
+# having forgotten its term and vote.
+wipe:
+	$(COMPOSE) down -v
 
 # Follow the logs of every node.
 logs:
