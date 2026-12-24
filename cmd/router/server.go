@@ -14,21 +14,23 @@ import (
 // router implements kvpb.KVServer by forwarding each request to the key's
 // group (D15, D16).
 //
-// Phase 5a, Tier 1 (you write): the leader cache, the retry loop with backoff
+// Phase 5a, Tier 1 (you write): the retry loop with backoff
 // and per-attempt deadlines, and the outcome tracking from D16. The handlers
 // below are stubs until then. Building blocks already here:
 //   - r.shards.GroupOf(key)  -> the key's shard and group
 //   - r.shards.Nodes(group)  -> that group's node ID -> gRPC address map
 //   - r.nodes.client(addr)   -> the KV stub for a node (nil if unknown)
+//   - r.leaders.get/set/clear -> the leader cache (leaders.go)
 type router struct {
 	kvpb.UnimplementedKVServer
-	logger *slog.Logger
-	shards *shard.Map
-	nodes  *pool
+	logger  *slog.Logger
+	shards  *shard.Map
+	nodes   *pool
+	leaders *leaderCache // last known leader per group
 }
 
 func newRouter(logger *slog.Logger, shards *shard.Map, nodes *pool) *router {
-	return &router{logger: logger, shards: shards, nodes: nodes}
+	return &router{logger: logger, shards: shards, nodes: nodes, leaders: newLeaderCache()}
 }
 
 func notYet() error {
