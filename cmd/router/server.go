@@ -15,15 +15,9 @@ import (
 )
 
 // router implements kvpb.KVServer by forwarding each request to the key's
-// group (D15, D16).
-//
-// Phase 5a, Tier 1 (you write): the retry loop with backoff
-// and per-attempt deadlines, and the outcome tracking from D16. The handlers
-// below are stubs until then. Building blocks already here:
-//   - r.shards.GroupOf(key)  -> the key's shard and group
-//   - r.shards.Nodes(group)  -> that group's node ID -> gRPC address map
-//   - r.nodes.client(addr)   -> the KV stub for a node (nil if unknown)
-//   - r.leaders.get/set/clear -> the leader cache (leaders.go)
+// group (D15) and retrying across that group's nodes (D16): writes through
+// writeWithRetry (sticky unknown, same client_id/seq on every attempt), reads
+// through Get's own loop (no unknown: a read changes nothing).
 type router struct {
 	kvpb.UnimplementedKVServer
 	logger  *slog.Logger
@@ -98,6 +92,40 @@ func newRouter(logger *slog.Logger, shards *shard.Map, nodes *pool) *router {
 	return &router{logger: logger, shards: shards, nodes: nodes, leaders: newLeaderCache(), addrs: addrs}
 }
 
+// picker chooses which node of one group to try next: the cached leader
+// first if there is one, then round-robin from a random start, skipping the
+// node that just failed. Built once per request; not safe to share between
+// goroutines.
+type picker struct {
+	nodes []string
+	next  int
+}
+
+func newPicker(nodes []string) *picker {
+	return &picker{nodes: nodes, next: rand.IntN(len(nodes))} // random start, so routers don't all hit the same node
+}
+
+// first returns the cached leader if there is one, else a round-robin node.
+func (p *picker) first(cached string, ok bool) string {
+	if ok && cached != "" {
+		return cached
+	}
+	return p.nextAddr("")
+}
+
+// nextAddr returns the next node in round-robin order that isn't avoid
+// (unless the group has only one node).
+func (p *picker) nextAddr(avoid string) string {
+	for range p.nodes {
+		a := p.nodes[p.next%len(p.nodes)]
+		p.next++
+		if a != avoid || len(p.nodes) == 1 {
+			return a
+		}
+	}
+	return p.nodes[0] // unreachable: some node differs from avoid when len > 1
+}
+
 // writeWithRetry sends a write to the key's group through send, following
 // leader hints and retrying with the same client_id and seq (D16).
 //
@@ -120,23 +148,8 @@ func (r *router) writeWithRetry(ctx context.Context, key string, h *kvpb.WriteHe
 		return false, status.Errorf(codes.Unavailable, "router: no nodes for group %q", group)
 	}
 
-	// Round-robin through the group from a random start, skipping the address
-	// that just failed.
-	next := rand.IntN(len(nodes))
-	pick := func(avoid string) string {
-		for range nodes {
-			a := nodes[next%len(nodes)]
-			next++
-			if a != avoid || len(nodes) == 1 {
-				return a
-			}
-		}
-		return nodes[0] // unreachable: some node differs from avoid when len > 1
-	}
-	addr, ok := r.leaders.get(group)
-	if !ok {
-		addr = pick("")
-	}
+	p := newPicker(nodes)
+	addr := p.first(r.leaders.get(group))
 
 	unknown := false // sticky: once an attempt might have applied, never "failed"
 	followedHint := false
@@ -172,14 +185,14 @@ func (r *router) writeWithRetry(ctx context.Context, key string, h *kvpb.WriteHe
 				continue // a fresh hint: retry there without waiting
 			}
 			r.leaders.clear(group, addr)
-			addr = pick(addr)
+			addr = p.nextAddr(addr)
 			followedHint = false
 
 		case outcomeMaybeApplied:
 			r.leaders.clear(group, addr)
 			unknown = true
 			lastErr = err
-			addr = pick(addr)
+			addr = p.nextAddr(addr)
 			followedHint = false
 		}
 
@@ -198,12 +211,102 @@ func (r *router) writeWithRetry(ctx context.Context, key string, h *kvpb.WriteHe
 	return r.giveUp(ctx, h, group, unknown, lastErr)
 }
 
-func notYet() error {
-	return status.Error(codes.Unimplemented, "router: retry loop not written yet (Phase 5a)")
-}
-
+// Get reads a key through its group's leader (D16). A read changes nothing,
+// so every failure is a plain failure: no unknown flag, and any error just
+// moves on to the next node after a backoff. "Not ready" (Unavailable while a
+// new leader's barrier runs, D2) is handled the same way: round-robin plus
+// backoff is slower than retrying the same node but needs no special case.
 func (r *router) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
-	return nil, notYet()
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultDeadline)
+		defer cancel()
+	}
+
+	key := req.GetKey()
+	sh, group := r.shards.GroupOf(key)
+	nodes := r.addrs[group]
+	if len(nodes) == 0 {
+		return nil, status.Errorf(codes.Unavailable, "router: no nodes for group %q", group)
+	}
+
+	p := newPicker(nodes)
+	addr := p.first(r.leaders.get(group))
+	followedHint := false
+	var lastErr error
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
+
+		client := r.nodes.client(addr)
+		if client == nil {
+			r.logger.Warn("no stub for node; shard maps may disagree", "addr", addr)
+			lastErr = status.Errorf(codes.Unavailable, "router: no stub for node %q", addr)
+			addr = p.nextAddr(addr)
+		} else {
+			actx, cancel := context.WithTimeout(ctx, attemptTimeout)
+			resp, err := client.Get(actx, req)
+			cancel() // not defer: a defer in a loop only runs when Get returns
+
+			if err != nil {
+				switch status.Code(err) {
+				case codes.InvalidArgument, codes.Aborted:
+					// Aborted can't happen for a read (no seq); kept as stop for safety.
+					return nil, err
+				default:
+					lastErr = err
+					r.leaders.clear(group, addr)
+					addr = p.nextAddr(addr)
+					followedHint = false
+				}
+			} else {
+				switch resp.GetStatus() {
+				case kvpb.Status_OK, kvpb.Status_NOT_FOUND:
+					r.leaders.set(group, addr)
+					return resp, nil
+				case kvpb.Status_NOT_LEADER:
+					hint := resp.GetLeaderHint()
+					if hint != "" && hint != addr && !followedHint && r.nodes.client(hint) != nil {
+						r.leaders.set(group, hint)
+						addr = hint
+						followedHint = true
+						continue // a fresh hint: retry there without waiting
+					}
+					r.leaders.clear(group, addr)
+					addr = p.nextAddr(addr)
+					followedHint = false
+				case kvpb.Status_WRONG_GROUP:
+					r.logger.Error("wrong group: router and node shard maps disagree",
+						"key", key, "shard", sh, "router_group", group, "node", addr)
+					return resp, nil
+				default:
+					lastErr = status.Errorf(codes.Internal,
+						"router: unexpected status %v from node %q", resp.GetStatus(), addr)
+					addr = p.nextAddr(addr)
+					followedHint = false
+				}
+			}
+		}
+
+		if attempt == maxAttempts {
+			break // no point sleeping before giving up
+		}
+		wait := retryBackoff(attempt)
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < wait {
+			break // the deadline would expire mid-sleep
+		}
+		if sleepCtx(ctx, wait) != nil {
+			break
+		}
+	}
+
+	r.logger.Warn("gave up on read", "group", group, "last_err", lastErr)
+	if ctx.Err() != nil {
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	return nil, status.Errorf(codes.Unavailable, "router: read failed after retries: %v", lastErr)
 }
 
 func (r *router) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
