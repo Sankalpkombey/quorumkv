@@ -48,6 +48,12 @@ const (
 	outcomeMaybeApplied                // any other error: the write may have landed
 )
 
+// sendFunc sends one write RPC to one node and returns the reply's status and
+// leader hint, or the gRPC error. Each handler wraps its own call (Put, Delete,
+// CompareAndSet) and keeps the typed response in a variable the closure writes,
+// so the retry loop never needs to know which RPC it is sending.
+type sendFunc func(ctx context.Context, c kvpb.KVClient) (kvpb.Status, string, error)
+
 const (
 	maxAttempts     = 5                      // attempts per request (D16)
 	defaultDeadline = 5 * time.Second        // used when the client sends no deadline
@@ -92,99 +98,31 @@ func newRouter(logger *slog.Logger, shards *shard.Map, nodes *pool) *router {
 	return &router{logger: logger, shards: shards, nodes: nodes, leaders: newLeaderCache(), addrs: addrs}
 }
 
-func notYet() error {
-	return status.Error(codes.Unimplemented, "router: retry loop not written yet (Phase 5a)")
-}
-
-func (r *router) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
-	return nil, notYet()
-}
-
-func (r *router) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
-	return r.putWithRetry(ctx, req)
-}
-
-func (r *router) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
-	return nil, notYet()
-}
-
-func (r *router) CompareAndSet(ctx context.Context, req *kvpb.CompareAndSetRequest) (*kvpb.CompareAndSetResponse, error) {
-	return nil, notYet()
-}
-
-// attemptPut sends one Put to one node and sorts the reply into an outcome:
-//   - outcomeDone: resp is a final answer (OK, NOT_FOUND, CAS_FAILED).
-//   - outcomeNotLeader: definitely not applied; resp.LeaderHint may be empty.
-//     resp is nil when addr has no stub, since then nothing was sent.
-//   - outcomeStop: WRONG_GROUP in resp, or InvalidArgument/Aborted in err.
-//     Pass it through; never retry.
-//   - outcomeMaybeApplied: err is set; the write may have landed (D16).
-func (r *router) attemptPut(ctx context.Context, addr string, req *kvpb.PutRequest) (*kvpb.PutResponse, outcome, error) {
-	client := r.nodes.client(addr)
-	if client == nil {
-		// Only a hint naming a node outside the shard map gets here, so the
-		// maps disagree. Nothing was sent, so it is definitely not applied:
-		// treat it as NOT_LEADER with no hint and let the loop try another node.
-		r.logger.Warn("no stub for node; shard maps may disagree", "addr", addr)
-		return nil, outcomeNotLeader, nil
-	}
-
-	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
-	defer cancel()
-	resp, err := client.Put(actx, req)
-
-	if err != nil {
-		switch status.Code(err) {
-		case codes.InvalidArgument, codes.Aborted:
-			// The node's handler rejected it (D12) or saw a stale seq (D11).
-			return nil, outcomeStop, err
-		default:
-			// Unavailable, DeadlineExceeded, a broken connection or anything
-			// else: gRPC can't tell "never sent" from "sent, reply lost".
-			return nil, outcomeMaybeApplied, err
-		}
-	}
-
-	switch resp.GetStatus() {
-	case kvpb.Status_OK, kvpb.Status_NOT_FOUND, kvpb.Status_CAS_FAILED:
-		return resp, outcomeDone, nil
-	case kvpb.Status_NOT_LEADER:
-		return resp, outcomeNotLeader, nil
-	case kvpb.Status_WRONG_GROUP:
-		return resp, outcomeStop, nil
-	default:
-		// A status this router doesn't know, maybe from a newer node that did
-		// apply the write: assume it might have landed.
-		return nil, outcomeMaybeApplied, status.Errorf(codes.Internal,
-			"router: unexpected status %v from node %q", resp.GetStatus(), addr)
-	}
-}
-
-// putWithRetry sends a Put to the key's group, following leader hints and
-// retrying with the same client_id and seq (D16). Exits:
-//   - a final answer (OK/NOT_FOUND/CAS_FAILED): returned, node cached as leader;
-//   - WRONG_GROUP, InvalidArgument, Aborted: passed through, unless an earlier
-//     attempt might have applied, in which case the outcome is unknown;
-//   - out of attempts or out of time: see giveUp.
-func (r *router) putWithRetry(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
-	// Give every request a deadline, even if the client sent none.
+// writeWithRetry sends a write to the key's group through send, following
+// leader hints and retrying with the same client_id and seq (D16).
+//
+// Contract for the caller:
+//   - err != nil: return it (InvalidArgument/Aborted passed through, or an
+//     unknown outcome: DeadlineExceeded, Canceled or Unavailable);
+//   - gaveUpDefinite: no attempt could have applied; reply NOT_LEADER, no hint;
+//   - otherwise: the response the closure stored on its LAST call is the answer
+//     (OK/NOT_FOUND/CAS_FAILED, or WRONG_GROUP passed through).
+func (r *router) writeWithRetry(ctx context.Context, key string, h *kvpb.WriteHeader, send sendFunc) (gaveUpDefinite bool, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultDeadline)
 		defer cancel()
 	}
 
-	// Start: find the group and its nodes.
-	key := req.GetKey()
 	sh, group := r.shards.GroupOf(key)
 	nodes := r.addrs[group]
 	if len(nodes) == 0 {
-		return nil, status.Errorf(codes.Unavailable, "router: no nodes for group %q", group)
+		return false, status.Errorf(codes.Unavailable, "router: no nodes for group %q", group)
 	}
 
-	// Round-robin through the group, starting at a random node, skipping the
-	// address that just failed so we never retry the same dead node twice in a row.
-	next := rand.IntN(len(nodes)) // random start, so routers don't all hit the same node
+	// Round-robin through the group from a random start, skipping the address
+	// that just failed.
+	next := rand.IntN(len(nodes))
 	pick := func(avoid string) string {
 		for range nodes {
 			a := nodes[next%len(nodes)]
@@ -209,25 +147,24 @@ func (r *router) putWithRetry(ctx context.Context, req *kvpb.PutRequest) (*kvpb.
 			break
 		}
 
-		resp, out, err := r.attemptPut(ctx, addr, req)
+		out, st, hint, err := r.attempt(ctx, addr, send)
 
 		switch out {
 		case outcomeDone:
 			r.leaders.set(group, addr)
-			return resp, nil
+			return false, nil
 
 		case outcomeStop:
-			if resp.GetStatus() == kvpb.Status_WRONG_GROUP {
+			if st == kvpb.Status_WRONG_GROUP {
 				r.logger.Error("wrong group: router and node shard maps disagree",
 					"key", key, "shard", sh, "router_group", group, "node", addr)
 			}
 			if unknown {
-				return r.giveUp(ctx, req.GetHeader(), group, true, lastErr)
+				return r.giveUp(ctx, h, group, true, lastErr)
 			}
-			return resp, err
+			return false, err // nil for WRONG_GROUP: the closure holds that reply
 
 		case outcomeNotLeader:
-			hint := resp.GetLeaderHint()
 			if hint != "" && hint != addr && !followedHint && r.nodes.client(hint) != nil {
 				r.leaders.set(group, hint)
 				addr = hint
@@ -258,22 +195,129 @@ func (r *router) putWithRetry(ctx context.Context, req *kvpb.PutRequest) (*kvpb.
 		}
 	}
 
-	return r.giveUp(ctx, req.GetHeader(), group, unknown, lastErr)
+	return r.giveUp(ctx, h, group, unknown, lastErr)
+}
+
+func notYet() error {
+	return status.Error(codes.Unimplemented, "router: retry loop not written yet (Phase 5a)")
+}
+
+func (r *router) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetResponse, error) {
+	return nil, notYet()
+}
+
+func (r *router) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutResponse, error) {
+	var resp *kvpb.PutResponse
+	gaveUp, err := r.writeWithRetry(ctx, req.GetKey(), req.GetHeader(),
+		func(ctx context.Context, c kvpb.KVClient) (kvpb.Status, string, error) {
+			var err error
+			resp, err = c.Put(ctx, req)
+			return resp.GetStatus(), resp.GetLeaderHint(), err
+		})
+	if err != nil {
+		return nil, err
+	}
+	if gaveUp {
+		return &kvpb.PutResponse{Status: kvpb.Status_NOT_LEADER}, nil
+	}
+	return resp, nil
+}
+
+func (r *router) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
+	var resp *kvpb.DeleteResponse
+	gaveUp, err := r.writeWithRetry(ctx, req.GetKey(), req.GetHeader(),
+		func(ctx context.Context, c kvpb.KVClient) (kvpb.Status, string, error) {
+			var err error
+			resp, err = c.Delete(ctx, req)
+			return resp.GetStatus(), resp.GetLeaderHint(), err
+		})
+	if err != nil {
+		return nil, err
+	}
+	if gaveUp {
+		return &kvpb.DeleteResponse{Status: kvpb.Status_NOT_LEADER}, nil
+	}
+	return resp, nil
+}
+
+func (r *router) CompareAndSet(ctx context.Context, req *kvpb.CompareAndSetRequest) (*kvpb.CompareAndSetResponse, error) {
+	var resp *kvpb.CompareAndSetResponse
+	gaveUp, err := r.writeWithRetry(ctx, req.GetKey(), req.GetHeader(),
+		func(ctx context.Context, c kvpb.KVClient) (kvpb.Status, string, error) {
+			var err error
+			resp, err = c.CompareAndSet(ctx, req)
+			return resp.GetStatus(), resp.GetLeaderHint(), err
+		})
+	if err != nil {
+		return nil, err
+	}
+	if gaveUp {
+		return &kvpb.CompareAndSetResponse{Status: kvpb.Status_NOT_LEADER}, nil
+	}
+	return resp, nil
+}
+
+// attempt sends one write to one node through send and sorts the reply:
+//   - outcomeDone: a final answer (OK, NOT_FOUND, CAS_FAILED).
+//   - outcomeNotLeader: definitely not applied; hint may be empty. Also used
+//     when addr has no stub, since then nothing was sent.
+//   - outcomeStop: WRONG_GROUP (err nil), or InvalidArgument/Aborted (err set).
+//     Pass it through; never retry.
+//   - outcomeMaybeApplied: err is set; the write may have landed (D16).
+func (r *router) attempt(ctx context.Context, addr string, send sendFunc) (outcome, kvpb.Status, string, error) {
+	client := r.nodes.client(addr)
+	if client == nil {
+		// Only a hint naming a node outside the shard map gets here, so the
+		// maps disagree. Nothing was sent, so it is definitely not applied.
+		r.logger.Warn("no stub for node; shard maps may disagree", "addr", addr)
+		return outcomeNotLeader, kvpb.Status_STATUS_UNSPECIFIED, "", nil
+	}
+
+	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	st, hint, err := send(actx, client)
+
+	if err != nil {
+		switch status.Code(err) {
+		case codes.InvalidArgument, codes.Aborted:
+			// The node's handler rejected it (D12) or saw a stale seq (D11).
+			return outcomeStop, st, "", err
+		default:
+			// Unavailable, DeadlineExceeded, Canceled, a broken connection or
+			// anything else: gRPC can't tell "never sent" from "sent, reply lost".
+			return outcomeMaybeApplied, st, "", err
+		}
+	}
+
+	switch st {
+	case kvpb.Status_OK, kvpb.Status_NOT_FOUND, kvpb.Status_CAS_FAILED:
+		return outcomeDone, st, "", nil
+	case kvpb.Status_NOT_LEADER:
+		return outcomeNotLeader, st, hint, nil
+	case kvpb.Status_WRONG_GROUP:
+		return outcomeStop, st, "", nil
+	default:
+		// A status this router doesn't know, maybe from a newer node that did
+		// apply the write: assume it might have landed.
+		return outcomeMaybeApplied, st, "", status.Errorf(codes.Internal,
+			"router: unexpected status %v from node %q", st, addr)
+	}
 }
 
 // giveUp is the single exit for a write the router could not finish (D16):
-//   - no attempt might have applied: NOT_LEADER with an empty hint (definitely not applied);
+//   - no attempt might have applied: definite=true, so the handler replies
+//     NOT_LEADER with an empty hint;
 //   - an attempt might have applied and the client's context ended:
 //     DeadlineExceeded or Canceled;
 //   - an attempt might have applied otherwise: Unavailable.
-func (r *router) giveUp(ctx context.Context, h *kvpb.WriteHeader, group string, unknown bool, lastErr error) (*kvpb.PutResponse, error) {
+func (r *router) giveUp(ctx context.Context, h *kvpb.WriteHeader, group string, unknown bool, lastErr error) (definite bool, err error) {
 	r.logger.Warn("gave up on write", "client_id", h.GetClientId(), "seq", h.GetSeq(),
 		"group", group, "unknown", unknown, "last_err", lastErr)
 	if !unknown {
-		return &kvpb.PutResponse{Status: kvpb.Status_NOT_LEADER}, nil
+		return true, nil
 	}
 	if ctx.Err() != nil {
-		return nil, status.FromContextError(ctx.Err()).Err()
+		return false, status.FromContextError(ctx.Err()).Err()
 	}
-	return nil, status.Errorf(codes.Unavailable, "router: outcome unknown after retries: %v", lastErr)
+	return false, status.Errorf(codes.Unavailable, "router: outcome unknown after retries: %v", lastErr)
 }
