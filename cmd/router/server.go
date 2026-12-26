@@ -97,22 +97,29 @@ func newRouter(logger *slog.Logger, shards *shard.Map, nodes *pool) *router {
 // node that was just tried and any node in the failed set. Built once per
 // request; not safe to share between goroutines.
 //
-// failed holds nodes whose attempt used up the whole per-attempt timeout in
-// this request: almost always a dead node, which would cost another full
-// second each time it's tried (D16). A fast error such as a not-ready
-// leader's Unavailable is NOT recorded: that node may be the new leader that
-// the next hints point to.
+// Two sets, for two different rules (D16 additions):
+//   - failed: nodes whose attempt used up the whole per-attempt timeout in this
+//     request. Round-robin skips them: almost always a dead node, which would
+//     cost another full second each time it's tried.
+//   - suspect: nodes that gave ANY transport error in this request
+//     (Unavailable or a timeout), including a dead node that fails fast with
+//     "connection refused". Hints naming them are ignored, so followers' stale
+//     hints can't bounce the router back to a dead leader. Round-robin still
+//     tries suspects, so a not-ready new leader (which also answers
+//     Unavailable) is reached one step later instead of being skipped.
 type picker struct {
-	nodes  []string
-	next   int
-	failed map[string]bool
+	nodes   []string
+	next    int
+	failed  map[string]bool
+	suspect map[string]bool
 }
 
 func newPicker(nodes []string) *picker {
 	return &picker{
-		nodes:  nodes,
-		next:   rand.IntN(len(nodes)), // random start, so routers don't all hit the same node
-		failed: make(map[string]bool),
+		nodes:   nodes,
+		next:    rand.IntN(len(nodes)), // random start, so routers don't all hit the same node
+		failed:  make(map[string]bool),
+		suspect: make(map[string]bool),
 	}
 }
 
@@ -127,9 +134,27 @@ func (p *picker) first(cached string, ok bool) string {
 // markFailed records that an attempt on addr timed out; see picker.
 func (p *picker) markFailed(addr string) { p.failed[addr] = true }
 
-// usable reports whether addr hasn't timed out in this request. The loops use
-// it to ignore a stale hint pointing at a dead old leader.
+// usable reports whether addr hasn't timed out in this request.
 func (p *picker) usable(addr string) bool { return !p.failed[addr] }
+
+// markSuspect records that an attempt on addr ended in a transport error.
+func (p *picker) markSuspect(addr string) { p.suspect[addr] = true }
+
+// trustHint reports whether a NOT_LEADER hint naming addr should be followed:
+// not if addr already gave a transport error in this request (see picker).
+func (p *picker) trustHint(addr string) bool { return !p.failed[addr] && !p.suspect[addr] }
+
+// noteError records what err says about addr: any transport error makes it
+// suspect, and a full per-attempt timeout also marks it failed.
+func (p *picker) noteError(ctx context.Context, addr string, err error) {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded:
+		p.markSuspect(addr)
+	}
+	if timedOut(ctx, err) {
+		p.markFailed(addr)
+	}
+}
 
 // nextAddr returns the next node in round-robin order that isn't avoid and
 // hasn't failed. If every other node has failed, it falls back to skipping
@@ -212,7 +237,7 @@ func (r *router) writeWithRetry(ctx context.Context, key string, h *kvpb.WriteHe
 			return false, err // nil for WRONG_GROUP: the closure holds that reply
 
 		case outcomeNotLeader:
-			if hint != "" && hint != addr && !followedHint && p.usable(hint) && r.nodes.client(hint) != nil {
+			if hint != "" && hint != addr && !followedHint && p.trustHint(hint) && r.nodes.client(hint) != nil {
 				r.leaders.set(group, hint)
 				addr = hint
 				followedHint = true
@@ -224,9 +249,7 @@ func (r *router) writeWithRetry(ctx context.Context, key string, h *kvpb.WriteHe
 
 		case outcomeMaybeApplied:
 			r.leaders.clear(group, addr)
-			if timedOut(ctx, err) {
-				p.markFailed(addr)
-			}
+			p.noteError(ctx, addr, err)
 			unknown = true
 			lastErr = err
 			addr = p.nextAddr(addr)
@@ -295,9 +318,7 @@ func (r *router) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetRespon
 				default:
 					lastErr = err
 					r.leaders.clear(group, addr)
-					if timedOut(ctx, err) {
-						p.markFailed(addr)
-					}
+					p.noteError(ctx, addr, err)
 					addr = p.nextAddr(addr)
 					followedHint = false
 				}
@@ -308,7 +329,7 @@ func (r *router) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetRespon
 					return resp, nil
 				case kvpb.Status_NOT_LEADER:
 					hint := resp.GetLeaderHint()
-					if hint != "" && hint != addr && !followedHint && p.usable(hint) && r.nodes.client(hint) != nil {
+					if hint != "" && hint != addr && !followedHint && p.trustHint(hint) && r.nodes.client(hint) != nil {
 						r.leaders.set(group, hint)
 						addr = hint
 						followedHint = true

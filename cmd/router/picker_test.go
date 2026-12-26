@@ -97,3 +97,29 @@ func TestNextAddrSingleNode(t *testing.T) {
 		t.Fatalf("got %q, want the only node a1", got)
 	}
 }
+
+// The fast-failing dead leader: "connection refused" is Unavailable, not a
+// timeout. It makes the node suspect (hints naming it are ignored) but not
+// failed (round-robin may still try it).
+func TestHintIgnoredAfterFastTransportError(t *testing.T) {
+	p := pickerAt(groupA, 0)
+	p.markSuspect("a3:50051")
+	if p.trustHint("a3:50051") {
+		t.Fatal("a hint naming a suspect node must be ignored")
+	}
+	if !p.usable("a3:50051") {
+		t.Fatal("suspect alone must not take a3 out of round-robin")
+	}
+	if !p.trustHint("a2:50051") {
+		t.Fatal("marking a3 must not affect hints naming a2")
+	}
+}
+
+// A node that timed out is both skipped and not trusted as a hint.
+func TestHintIgnoredAfterTimeout(t *testing.T) {
+	p := pickerAt(groupA, 0)
+	p.markFailed("a1:50051")
+	if p.trustHint("a1:50051") {
+		t.Fatal("a hint naming a failed node must be ignored")
+	}
+}
