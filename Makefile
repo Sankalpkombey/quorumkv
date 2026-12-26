@@ -1,3 +1,7 @@
+# The client container runs as you, so files it writes in chaos/out are yours.
+export HOST_UID := $(shell id -u)
+export HOST_GID := $(shell id -g)
+
 # Make protoc find protoc-gen-go and protoc-gen-go-grpc in Go's bin folder.
 GOBIN := $(shell go env GOPATH)/bin
 export PATH := $(GOBIN):$(PATH)
@@ -7,7 +11,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up down wipe logs client exp
+.PHONY: proto test venv up down wipe logs client exp load
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -58,4 +62,11 @@ client:
 # Run one experiment inside the network, e.g. make exp NAME=write_loop ARGS="..."
 exp:
 	@test -n "$(NAME)" || { echo 'usage: make exp NAME=<script> [ARGS="..."]   (runs chaos/experiments/<script>.py)'; exit 2; }
+	@mkdir -p chaos/out
 	$(COMPOSE) run --rm --build --entrypoint python client experiments/$(NAME).py $(ARGS)
+
+# Load test through the routers (D17), e.g. make load ARGS="--threads 20 --duration 30 --group A".
+# Writes chaos/out/load-<run>.jsonl and prints throughput, latency and the verify result.
+load:
+	@mkdir -p chaos/out
+	$(COMPOSE) run --rm --build --entrypoint python client load.py $(ARGS)

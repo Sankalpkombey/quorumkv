@@ -5,3 +5,4 @@ scripts/
 chaos/.venv/
 __pycache__/
 data/
+chaos/out/

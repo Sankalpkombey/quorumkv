@@ -1,17 +1,19 @@
-"""Phase 3 write loop: measure failover, then check no acknowledged write was lost.
+"""Write loop through the routers: measure failover, then check no acknowledged write was lost.
 
 Run inside the cluster network:   make exp NAME=write_loop [ARGS="--duration 60"]
-While it runs, kill the leader in another terminal:   docker kill <leader>
+While it runs, kill a leader in another terminal:   docker kill <leader>
 
-Writes unique keys one at a time for --duration seconds. Each write is retried
-with the SAME client_id + seq until it gets an answer, so dedupe makes retries
-safe (D4). Outcomes follow D11/D12:
-  ok       the leader said OK
-  failed   definitely not applied (only NOT_LEADER answers, or INVALID_ARGUMENT)
-  unknown  some attempt may have been applied (UNAVAILABLE, DEADLINE_EXCEEDED,
-           ABORTED, ...) and no later retry got an answer
+Writes unique keys one at a time for --duration seconds through r1 or r2 (the
+routers find each key's group and leader, D16). Keys spread over both groups.
+Outcomes follow D17 (see quorum.classify):
+  ok       the router said OK
+  failed   definitely not applied: NOT_LEADER, WRONG_GROUP (logged loudly), INVALID_ARGUMENT
+  unknown  might have applied: UNAVAILABLE, DEADLINE_EXCEEDED, ABORTED, INTERNAL, ...
+On UNAVAILABLE or DEADLINE_EXCEEDED the script switches to the other router and
+retries the SAME client_id + seq (dedupe makes that safe, D4); a later OK makes
+the write ok, anything else leaves it unknown (sticky).
 Failover time = the longest gap between two successful writes.
-Afterwards every key is read back and compared with its outcome.
+Afterwards every key is read back through the routers and compared with its outcome.
 """
 
 import argparse
@@ -22,14 +24,14 @@ import uuid
 
 import grpc
 
-from kvpb import kv_pb2, kv_pb2_grpc
+from kvpb import kv_pb2
+from quorum import TRANSPORT_CODES, Routers, ShardMap, classify
 
-NODES = ["a1:50051", "a2:50051", "a3:50051"]
-CALL_TIMEOUT = 1.0   # deadline for one gRPC call, seconds
-BACKOFF_BASE = 0.05  # first retry waits up to 50 ms...
-BACKOFF_CAP = 1.0    # ...doubling each time, never more than 1 s
+CALL_TIMEOUT = 5.0    # deadline for one call to a router, seconds (the router retries inside it)
+BACKOFF_BASE = 0.05   # first retry waits up to 50 ms...
+BACKOFF_CAP = 1.0     # ...doubling each time, never more than 1 s
 GIVE_UP_AFTER = 30.0  # stop retrying one write after this long
-SLOW_GAP = 0.5       # log a recovery line when a gap is longer than this
+SLOW_GAP = 0.5        # log a recovery line when a gap is longer than this
 
 START = time.monotonic()
 
@@ -43,82 +45,47 @@ def backoff(attempt):
     time.sleep(random.uniform(0, min(BACKOFF_CAP, BACKOFF_BASE * 2**attempt)))
 
 
-class Cluster:
-    """The node we currently think is leader, plus one stub per address."""
-
-    def __init__(self, nodes):
-        self.nodes = nodes
-        self.addr = nodes[0]
-        self.stubs = {}
-
-    def stub(self):
-        if self.addr not in self.stubs:  # hints may name a node we haven't used yet
-            self.stubs[self.addr] = kv_pb2_grpc.KVStub(grpc.insecure_channel(self.addr))
-        return self.stubs[self.addr]
-
-    def follow(self, hint):
-        self.addr = hint
-
-    def next_node(self):
-        """No usable hint: try the next node in the list."""
-        i = self.nodes.index(self.addr) if self.addr in self.nodes else -1
-        self.addr = self.nodes[(i + 1) % len(self.nodes)]
-
-
-def put_until_done(cluster, client_id, seq, key, value):
-    """Send one Put until it has an answer. Returns (outcome, reason)."""
+def put_until_done(routers, client_id, seq, key, value):
+    """Send one Put through the routers until it has an outcome. Returns (outcome, reason)."""
     req = kv_pb2.PutRequest(header=kv_pb2.WriteHeader(client_id=client_id, seq=seq), key=key, value=value)
     outcome = "failed"  # becomes "unknown" once any attempt might have been applied
     attempt = 0
-    followed_hint = False
     deadline = time.monotonic() + GIVE_UP_AFTER
     while time.monotonic() < deadline:
-        addr = cluster.addr
+        addr = routers.addr
         try:
-            resp = cluster.stub().Put(req, timeout=CALL_TIMEOUT)
+            resp = routers.stub().Put(req, timeout=CALL_TIMEOUT)
         except grpc.RpcError as e:
-            code = e.code()
-            if code == grpc.StatusCode.INVALID_ARGUMENT:
-                return "failed", f"invalid argument: {e.details()}"  # D12: never applied, retry won't help
+            result, detail = classify(err=e)
+            if result == "failed":
+                return "failed", detail  # INVALID_ARGUMENT: retrying won't help
             outcome = "unknown"  # sticky: only a later OK for this seq can clear it
-            if code == grpc.StatusCode.ABORTED:
-                return outcome, "stale seq"  # retrying the same seq stays stale
-            log(f"{key}: {addr} {code.name} (outcome unknown, retrying elsewhere)")
-            cluster.next_node()
+            if e.code() not in TRANSPORT_CODES:
+                return outcome, detail  # ABORTED, INTERNAL, ...: retrying the same seq won't help
+            log(f"{key}: {addr} {detail} (outcome unknown, switching router)")
+            routers.switch()
             backoff(attempt)
             attempt += 1
-            followed_hint = False
             continue
 
-        if resp.status == kv_pb2.OK:
+        result, detail = classify(resp=resp)
+        if result == "ok":
             return "ok", ""
-        if resp.status == kv_pb2.NOT_LEADER:  # definitely not applied (D11)
-            if resp.leader_hint and resp.leader_hint != addr and not followed_hint:
-                cluster.follow(resp.leader_hint)  # follow once right away
-                followed_hint = True
-                continue
-            # No hint, or hints going in circles during an election: back off.
-            log(f"{key}: {addr} NOT_LEADER hint={resp.leader_hint or '-'}")
-            if resp.leader_hint and resp.leader_hint != addr:
-                cluster.follow(resp.leader_hint)
-            else:
-                cluster.next_node()
-            backoff(attempt)
-            attempt += 1
-            followed_hint = False
-            continue
-        return outcome, f"unexpected status {kv_pb2.Status.Name(resp.status)}"
+        if resp.status == kv_pb2.WRONG_GROUP:
+            log(f"!!! {key}: WRONG_GROUP from {addr}: router and node shard maps disagree")
+        return outcome if outcome == "unknown" else result, detail
     return outcome, "gave up"
 
 
-def get_until_done(cluster, key):
-    """Read one key from the leader. Returns ("found", value) or ("missing", None)."""
+def get_until_done(routers, key):
+    """Read one key through the routers. Returns ("found", value), ("missing", None) or ("error", detail)."""
     attempt = 0
-    while True:  # reads change nothing, so retrying is always safe
+    deadline = time.monotonic() + GIVE_UP_AFTER
+    while time.monotonic() < deadline:  # reads change nothing, so retrying is always safe
         try:
-            resp = cluster.stub().Get(kv_pb2.GetRequest(key=key), timeout=CALL_TIMEOUT)
+            resp = routers.stub().Get(kv_pb2.GetRequest(key=key), timeout=CALL_TIMEOUT)
         except grpc.RpcError:
-            cluster.next_node()
+            routers.switch()
             backoff(attempt)
             attempt += 1
             continue
@@ -126,12 +93,12 @@ def get_until_done(cluster, key):
             return "found", resp.value
         if resp.status == kv_pb2.NOT_FOUND:
             return "missing", None
-        if resp.status == kv_pb2.NOT_LEADER and resp.leader_hint:
-            cluster.follow(resp.leader_hint)
-        else:
-            cluster.next_node()
+        if resp.status == kv_pb2.WRONG_GROUP:
+            log(f"!!! {key}: WRONG_GROUP on read: router and node shard maps disagree")
+            return "error", "WRONG_GROUP"
         backoff(attempt)
         attempt += 1
+    return "error", "gave up"
 
 
 def main():
@@ -142,7 +109,8 @@ def main():
 
     run = uuid.uuid4().hex[:8]  # new client_id and key prefix each run: no clash with old data
     client_id = f"loop-{run}"
-    cluster = Cluster(NODES)
+    routers = Routers()
+    shards = ShardMap()
     outcomes = {}  # key -> (value, outcome)
 
     log(f"writing for {args.duration:.0f}s as {client_id}; kill the leader now")
@@ -153,7 +121,7 @@ def main():
     while time.monotonic() < stop_at:
         seq += 1
         key, value = f"{run}-k{seq:05d}", f"v{seq}"
-        outcome, reason = put_until_done(cluster, client_id, seq, key, value)
+        outcome, reason = put_until_done(routers, client_id, seq, key, value)
         outcomes[key] = (value, outcome)
         now = time.monotonic()
         if outcome == "ok":
@@ -162,12 +130,12 @@ def main():
                 if gap > max_gap:
                     max_gap, max_gap_key = gap, key
                 if gap > SLOW_GAP:
-                    log(f"{key}: OK on {cluster.addr} after {gap:.2f}s without a successful write")
+                    log(f"{key}: OK via {routers.addr} (group {shards.group_of(key)}) after {gap:.2f}s without a successful write")
             last_ok = now
         else:
             log(f"{key}: {outcome} ({reason})")
         if seq % 100 == 0:
-            log(f"{seq} writes, leader {cluster.addr}, longest gap so far {max_gap:.2f}s")
+            log(f"{seq} writes, router {routers.addr}, longest gap so far {max_gap:.2f}s")
         time.sleep(args.interval)
 
     log(f"done: {seq} writes. Longest gap between successful writes: {max_gap:.2f}s (ended at {max_gap_key})")
@@ -177,21 +145,25 @@ def main():
     counts = {}
     problems = []
     for key, (value, outcome) in outcomes.items():
-        state, got = get_until_done(cluster, key)
+        state, got = get_until_done(routers, key)
         if state == "found" and got != value:
             state = "wrong value"
-        counts[(outcome, state)] = counts.get((outcome, state), 0) + 1
+        g = shards.group_of(key)
+        counts[(g, outcome, state)] = counts.get((g, outcome, state), 0) + 1
         if (outcome == "ok" and state != "found") or (outcome == "failed" and state != "missing") \
-                or state == "wrong value":
+                or state in ("wrong value", "error"):
             problems.append(f"{key}: recorded {outcome}, now {state} ({got!r})")
 
+    states = ("found", "missing", "wrong value", "error")
     print()
-    print(f"{'outcome':<9} {'found':>7} {'missing':>8} {'wrong value':>12}")
-    for outcome in ("ok", "failed", "unknown"):
-        row = [counts.get((outcome, s), 0) for s in ("found", "missing", "wrong value")]
-        print(f"{outcome:<9} {row[0]:>7} {row[1]:>8} {row[2]:>12}")
-    lost = counts.get(("ok", "missing"), 0) + counts.get(("ok", "wrong value"), 0)
-    phantom = counts.get(("failed", "found"), 0)
+    print(f"{'group':<6} {'outcome':<9} {'found':>7} {'missing':>8} {'wrong value':>12} {'error':>6}")
+    for g in shards.groups:
+        for outcome in ("ok", "failed", "unknown"):
+            row = [counts.get((g, outcome, st), 0) for st in states]
+            print(f"{g:<6} {outcome:<9} {row[0]:>7} {row[1]:>8} {row[2]:>12} {row[3]:>6}")
+    total = lambda outcome, st: sum(counts.get((g, outcome, st), 0) for g in shards.groups)
+    lost = total("ok", "missing") + total("ok", "wrong value")
+    phantom = total("failed", "found")
     print(f"\nlost writes: {lost}   phantom writes: {phantom}   failover (longest gap): {max_gap:.2f}s")
     for p in problems[:20]:
         print("  PROBLEM", p)

@@ -127,8 +127,13 @@ services:
     image: quorumkv-client
     networks: [quorum]
     profiles: [tools]
+    # Run as your own user, so files written to chaos/out are yours, not root's.
+    # The Makefile exports HOST_UID/HOST_GID; 1000 is the usual first Linux user.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     volumes:
       - ../chaos:/chaos:ro   # code comes from your checkout, read-only; edits apply on the next run
+      - ../chaos/out:/chaos/out   # the one writable folder: JSON-lines results (D17)
+      - ./shards.docker.json:/etc/quorumkv/shards.json:ro   # same shard map as nodes and routers
 
 networks:
   quorum:
