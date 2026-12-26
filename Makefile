@@ -11,7 +11,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up down wipe logs client exp load
+.PHONY: proto test venv up down wipe logs client exp load chaos
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -64,6 +64,13 @@ exp:
 	@test -n "$(NAME)" || { echo 'usage: make exp NAME=<script> [ARGS="..."]   (runs chaos/experiments/<script>.py)'; exit 2; }
 	@mkdir -p chaos/out
 	$(COMPOSE) run --rm --build --entrypoint python client experiments/$(NAME).py $(ARGS)
+
+# Chaos run (D18): the harness in a container writes chaos/out/<EXP>-<run>.history.jsonl.
+# EXP=baseline is the fault-free run. The host-side fault injector hooks in here next (6a).
+chaos:
+	@test -n "$(EXP)" || { echo 'usage: make chaos EXP=<name> [ARGS="--clients 10 --duration 60"]'; exit 2; }
+	@mkdir -p chaos/out
+	$(COMPOSE) run --rm --build --entrypoint python client harness.py --exp $(EXP) $(ARGS)
 
 # Load test through the routers (D17), e.g. make load ARGS="--threads 20 --duration 30 --group A".
 # Writes chaos/out/load-<run>.jsonl and prints throughput, latency and the verify result.
