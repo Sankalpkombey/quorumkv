@@ -11,7 +11,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up down wipe logs client exp load chaos
+.PHONY: proto test venv up down wipe logs client exp load chaos heal
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -65,12 +65,30 @@ exp:
 	@mkdir -p chaos/out
 	$(COMPOSE) run --rm --build --entrypoint python client experiments/$(NAME).py $(ARGS)
 
-# Chaos run (D18): the harness in a container writes chaos/out/<EXP>-<run>.history.jsonl.
-# EXP=baseline is the fault-free run. The host-side fault injector hooks in here next (6a).
+# Chaos run (D18, D19): one run id shared by both sides. The harness runs in a container and
+# writes chaos/out/<EXP>-<run>.history.jsonl; unless EXP=baseline, chaos/experiments/<EXP>.py runs
+# on the host (Docker CLI, never a mounted socket) and writes <EXP>-<run>.faults.jsonl.
+# Fails if either side fails. Example: make chaos EXP=kill_leader DURATION=60
+DURATION ?= 60
 chaos:
-	@test -n "$(EXP)" || { echo 'usage: make chaos EXP=<name> [ARGS="--clients 10 --duration 60"]'; exit 2; }
+	@test -n "$(EXP)" || { echo 'usage: make chaos EXP=<name> [DURATION=60] [ARGS="--clients 10"]'; exit 2; }
+	@test "$(EXP)" = baseline || test -f chaos/experiments/$(EXP).py || { echo "no chaos/experiments/$(EXP).py"; exit 2; }
 	@mkdir -p chaos/out
-	$(COMPOSE) run --rm --build --entrypoint python client harness.py --exp $(EXP) $(ARGS)
+	@RUN=$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n'); INJ=; \
+	if [ "$(EXP)" != baseline ]; then \
+	  PYTHONPATH=chaos chaos/.venv/bin/python chaos/experiments/$(EXP).py \
+	    --exp $(EXP) --run $$RUN --duration $(DURATION) --out chaos/out & INJ=$$!; \
+	fi; \
+	$(COMPOSE) run --rm --build --entrypoint python client harness.py \
+	  --exp $(EXP) --run $$RUN --duration $(DURATION) $(ARGS); H=$$?; \
+	I=0; if [ -n "$$INJ" ]; then wait $$INJ; I=$$?; fi; \
+	echo "chaos $(EXP)-$$RUN: harness exit $$H, injector exit $$I"; \
+	[ $$H -eq 0 ] && [ $$I -eq 0 ]
+
+# Undo every fault on every container (unpause, start, reconnect, tc and iptables). Never
+# touches volumes. For when an injector was killed outright and couldn't heal itself.
+heal:
+	PYTHONPATH=chaos chaos/.venv/bin/python chaos/faults.py heal
 
 # Load test through the routers (D17), e.g. make load ARGS="--threads 20 --duration 30 --group A".
 # Writes chaos/out/load-<run>.jsonl and prints throughput, latency and the verify result.
