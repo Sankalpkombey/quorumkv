@@ -11,7 +11,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up up-unsafe down wipe logs client exp load chaos heal
+.PHONY: proto test venv up up-unsafe down wipe logs client exp load chaos heal check
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -102,3 +102,8 @@ heal:
 load:
 	@mkdir -p chaos/out
 	$(COMPOSE) run --rm --build --entrypoint python client load.py $(ARGS)
+
+# Check a history file for linearizability (Porcupine, D22). FILE may be .jsonl or .jsonl.gz.
+check:
+	@test -n "$(FILE)" || { echo "usage: make check FILE=<history.jsonl[.gz]>"; exit 2; }
+	go run ./checker $(FILE)
