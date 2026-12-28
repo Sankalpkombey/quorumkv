@@ -19,6 +19,8 @@ services:
     <<: *node
     container_name: a1
     hostname: a1
+    environment:
+      QKV_UNSAFE_READS: "${QKV_UNSAFE_READS_A:-0}"   # Phase 7 only: make up-unsafe sets 1
     # --bootstrap on every start is safe: with existing state it is ignored.
     command: [--id, a1, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a1:7000",
@@ -33,6 +35,8 @@ services:
     <<: *node
     container_name: a2
     hostname: a2
+    environment:
+      QKV_UNSAFE_READS: "${QKV_UNSAFE_READS_A:-0}"   # Phase 7 only: make up-unsafe sets 1
     # --join on every start is safe: Join is idempotent (D9).
     command: [--id, a2, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a2:7000",
@@ -47,6 +51,8 @@ services:
     <<: *node
     container_name: a3
     hostname: a3
+    environment:
+      QKV_UNSAFE_READS: "${QKV_UNSAFE_READS_A:-0}"   # Phase 7 only: make up-unsafe sets 1
     command: [--id, a3, --group, A, --addr, "0.0.0.0:50051",
               --raft-bind, "0.0.0.0:7000", --raft-advertise, "a3:7000",
               --snapshot-threshold, "1000", --snapshot-interval, 10s, --trailing-logs, "500",

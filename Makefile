@@ -11,7 +11,7 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up down wipe logs client exp load chaos heal
+.PHONY: proto test venv up up-unsafe down wipe logs client exp load chaos heal
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API only (kv.proto) into chaos/kvpb/, so scripts can `from kvpb import kv_pb2`.
@@ -36,8 +36,15 @@ test:
 	go test ./...
 
 # Build the images and start the cluster in the background.
+# QKV_UNSAFE_READS_A=0 so a normal start always (re)creates group A with safe reads,
+# even right after make up-unsafe.
 up:
-	$(COMPOSE) up -d --build
+	QKV_UNSAFE_READS_A=0 $(COMPOSE) up -d --build
+
+# Phase 7 only: recreate group A's nodes with --unsafe-reads (reads skip VerifyLeader).
+# Data volumes are kept. make up puts the safe nodes back.
+up-unsafe:
+	QKV_UNSAFE_READS_A=1 $(COMPOSE) up -d --build a1 a2 a3
 
 # Stop and remove the containers. Named volumes (each node's raft.db and
 # snapshots) are kept, so the next `make up` restarts the same cluster.

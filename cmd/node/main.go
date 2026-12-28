@@ -34,12 +34,19 @@ func main() {
 	snapThreshold := flag.Uint64("snapshot-threshold", 8192, "take a snapshot once this many log entries were added since the last one")
 	snapInterval := flag.Duration("snapshot-interval", 120*time.Second, "how often Raft checks whether a snapshot is due (plus random jitter)")
 	trailingLogs := flag.Uint64("trailing-logs", 10240, "log entries kept after a snapshot, so lagging followers can catch up without one")
+	// Phase 7 only: the default also reads QKV_UNSAFE_READS so Compose can turn it on for
+	// one experiment (make up-unsafe) without a second copy of every node's command.
+	unsafeReads := flag.Bool("unsafe-reads", os.Getenv("QKV_UNSAFE_READS") == "1",
+		"PHASE 7 ONLY, NEVER IN PRODUCTION: serve reads without VerifyLeader (allows stale reads)")
 	flag.Parse()
 	if *raftAdvertise == "" {
 		*raftAdvertise = *raftBind
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("node", *nodeID, "group", *group)
+	if *unsafeReads {
+		logger.Warn("UNSAFE READS ON: reads skip VerifyLeader and can be stale (Phase 7 experiment only)")
+	}
 
 	shards, err := shard.Load(*shardsFile)
 	if err != nil {
@@ -63,6 +70,7 @@ func main() {
 		SnapshotThreshold: *snapThreshold,
 		SnapshotInterval:  *snapInterval,
 		TrailingLogs:      *trailingLogs,
+		UnsafeReads:       *unsafeReads,
 	})
 	if err != nil {
 		logger.Error("start raft failed", "err", err)

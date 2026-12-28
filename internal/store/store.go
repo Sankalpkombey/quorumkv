@@ -58,6 +58,13 @@ type Config struct {
 	// Shards is the static shard map (D15). The store uses this group's node
 	// addresses for leader hints (D10) and the shard owners for WRONG_GROUP.
 	Shards *shard.Map
+
+	// UnsafeReads skips VerifyLeader in Read, so a leader answers from its own
+	// state without first confirming with a majority that it is still leader.
+	// It exists only for Phase 7, to produce a real stale read from a deposed
+	// leader that hasn't noticed yet. NEVER ENABLE IN PRODUCTION: it breaks the
+	// guarantee that every read returns the latest acknowledged value.
+	UnsafeReads bool
 }
 
 // Store is a running Raft node and the FSM it drives.
@@ -70,6 +77,8 @@ type Store struct {
 	shards    *shard.Map
 	nodeAddrs map[string]string // this group's node ID -> gRPC address
 	logger    hclog.Logger
+	// unsafeReads: see Config.UnsafeReads (Phase 7 only).
+	unsafeReads bool
 
 	// readyTerm is the term whose barrier has completed; 0 means not ready for reads.
 	// Written only by watchLeadership, read by gRPC goroutines.
@@ -157,7 +166,7 @@ func New(cfg Config) (*Store, error) {
 		}
 	}
 
-	s := &Store{Raft: r, FSM: f, bolt: bolt, group: cfg.Group, shards: cfg.Shards, nodeAddrs: cfg.Shards.Nodes(cfg.Group), logger: logger, done: make(chan struct{})}
+	s := &Store{Raft: r, FSM: f, bolt: bolt, group: cfg.Group, shards: cfg.Shards, nodeAddrs: cfg.Shards.Nodes(cfg.Group), logger: logger, unsafeReads: cfg.UnsafeReads, done: make(chan struct{})}
 	go s.watchLeadership()
 	return s, nil
 }
@@ -253,8 +262,13 @@ func (s *Store) Read(key string) (string, bool, error) {
 		return "", false, err
 	}
 
-	if err := s.Raft.VerifyLeader().Error(); err != nil {
-		return "", false, fmt.Errorf("verify leader: %w", err)
+	// VerifyLeader asks a majority whether this node is still leader (D2). With
+	// unsafeReads (Phase 7 only, never in production) it is skipped, and the
+	// check below only proves this node *believes* it leads the current term.
+	if !s.unsafeReads {
+		if err := s.Raft.VerifyLeader().Error(); err != nil {
+			return "", false, fmt.Errorf("verify leader: %w", err)
+		}
 	}
 
 	if ready, cur := s.readyTerm.Load(), s.Raft.CurrentTerm(); ready != cur {

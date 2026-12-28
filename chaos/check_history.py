@@ -116,8 +116,14 @@ def check_key(key, ops, final):
 
 
 def main():
-    prefix = sys.argv[1].removesuffix(".history.jsonl")
-    ops = [o for o in load(prefix + ".history.jsonl") if o.get("type") == "op"]
+    arg = sys.argv[1]                 # <prefix>, <prefix>.history.jsonl, or any other .jsonl history
+    if arg.endswith(".history.jsonl"):
+        hist, prefix = arg, arg.removesuffix(".history.jsonl")
+    elif arg.endswith(".jsonl"):
+        hist, prefix = arg, arg.removesuffix(".jsonl")   # e.g. chaos/out/stale-read.jsonl (Phase 7)
+    else:
+        hist, prefix = arg + ".history.jsonl", arg
+    ops = [o for o in load(hist) if o.get("type") == "op"]
     faults = load(prefix + ".faults.jsonl") if os.path.exists(prefix + ".faults.jsonl") else []
     shards = ShardMap(SHARDS_FILE)
     t0 = next((f["mono_ns"] for f in faults if f["event"] == "begin"), min(o["start_ns"] for o in ops))
