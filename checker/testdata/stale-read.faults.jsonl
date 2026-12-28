@@ -1,0 +1,8 @@
+{"type": "fault", "event": "begin", "name": "stale-read", "targets": [], "mono_ns": 30219396527831, "wall": 1798409625.1364298}
+{"type": "fault", "event": "note", "name": "attempt 1: key stale-c3523446-1-0, leader a2", "targets": [], "mono_ns": 30219469575831, "wall": 1798409625.2094774}
+{"type": "fault", "event": "start", "name": "pause", "targets": ["a2"], "mono_ns": 30219771665580, "wall": 1798409625.5115674}
+{"type": "fault", "event": "note", "name": "attempt 1: new leader a1", "targets": [], "mono_ns": 30222281741609, "wall": 1798409628.0216432}
+{"type": "fault", "event": "note", "name": "attempt 1: write v2 via router: OK", "targets": [], "mono_ns": 30223835636085, "wall": 1798409629.5755377}
+{"type": "fault", "event": "heal", "name": "pause", "targets": ["a2"], "reason": "schedule", "mono_ns": 30224880744874, "wall": 1798409630.6206465}
+{"type": "fault", "event": "note", "name": "attempt 1: reads from a2 after unpause: [('OK', 'v1-c3523446-1'), ('OK', 'v1-c3523446-1'), ('OK', 'v1-c3523446-1'), ('OK', 'v1-c3523446-1'), ('OK', 'v1-c3523446-1'), ('OK', 'v1-c3523446-1'), ('UNAVAILABLE', None), ('UNAVAILABLE', None)]; stale reads: 6", "targets": [], "mono_ns": 30224881009646, "wall": 1798409630.6209106}
+{"type": "fault", "event": "end", "name": "stale-read", "targets": [], "mono_ns": 30224881154995, "wall": 1798409630.6210563}

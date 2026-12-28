@@ -1,0 +1,8 @@
+{"type": "fault", "event": "begin", "name": "kill_two", "targets": [], "mono_ns": 6272597074652, "wall": 1798373356.5692186}
+{"type": "fault", "event": "note", "name": "killing leader a2 and follower a1; a3 survives alone", "targets": [], "mono_ns": 6282824864453, "wall": 1798373366.7970088}
+{"type": "fault", "event": "start", "name": "kill", "targets": ["a2"], "mono_ns": 6283182191340, "wall": 1798373367.1543343}
+{"type": "fault", "event": "start", "name": "kill", "targets": ["a1"], "mono_ns": 6283680095253, "wall": 1798373367.6522386}
+{"type": "fault", "event": "heal", "name": "kill", "targets": ["a2"], "reason": "schedule", "mono_ns": 6293917692610, "wall": 1798373377.8898356}
+{"type": "fault", "event": "heal", "name": "kill", "targets": ["a1"], "reason": "schedule", "mono_ns": 6294147503501, "wall": 1798373378.1196468}
+{"type": "fault", "event": "note", "name": "leader after restart: a3", "targets": [], "mono_ns": 6295032758708, "wall": 1798373379.004902}
+{"type": "fault", "event": "end", "name": "kill_two", "targets": [], "mono_ns": 6296490161933, "wall": 1798373380.462305}
