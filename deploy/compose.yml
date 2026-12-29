@@ -126,6 +126,37 @@ services:
     command: [--id, r2, --addr, "0.0.0.0:50051", --shards, /etc/quorumkv/shards.json]
     ports: ["127.0.0.1:50072:50051"]
 
+  # Observability (D23). Prometheus scrapes every node and router on port 9100
+  # over the network; only its UI and Grafana's are published, on localhost.
+  # No volume: metrics history is lost on `make down`, which is fine for a lab.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: prometheus
+    networks: [quorum]
+    restart: "no"
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=2d]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    container_name: grafana
+    networks: [quorum]
+    restart: "no"
+    environment:
+      # Anonymous admin, no login form: localhost-only lab setup, so the host-side
+      # fault injector can post annotations without credentials. Never expose this.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/quorumkv.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+
   # The real client: inside the network, so leader hints (a1:50051, b1:50051) resolve.
   # Not started by `make up`; run it with `make client ARGS="..."`.
   client:

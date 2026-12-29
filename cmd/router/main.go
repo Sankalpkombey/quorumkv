@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/Sankalpkombey/quorumkv/internal/metrics"
 	"github.com/Sankalpkombey/quorumkv/internal/shard"
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
@@ -20,6 +21,7 @@ import (
 func main() {
 	addr := flag.String("addr", ":50051", "gRPC listen address for clients")
 	id := flag.String("id", "r1", "router ID, used in logs")
+	metricsAddr := flag.String("metrics-addr", ":9100", "Prometheus /metrics listen address; empty: off")
 	shardsFile := flag.String("shards", "deploy/shards.local.json", "shard map: shard -> group, and every group's node gRPC addresses")
 	flag.Parse()
 
@@ -31,7 +33,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	nodes, err := newPool(shards)
+	nodes, err := newPool(shards, grpc.WithUnaryInterceptor(clientMetrics(shards)))
 	if err != nil {
 		logger.Error("create node connections failed", "err", err)
 		os.Exit(1)
@@ -43,7 +45,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	grpcServer := grpc.NewServer()
+	if *metricsAddr != "" {
+		metrics.Serve(*metricsAddr, logger)
+	}
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(serverMetrics(shards)))
 	kvpb.RegisterKVServer(grpcServer, newRouter(logger, shards, nodes))
 
 	// On Ctrl-C or `docker stop`, finish in-flight calls, then exit.

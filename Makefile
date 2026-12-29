@@ -75,7 +75,8 @@ exp:
 # Chaos run (D18, D19): one run id shared by both sides. The harness runs in a container and
 # writes chaos/out/<EXP>-<run>.history.jsonl; unless EXP=baseline, chaos/experiments/<EXP>.py runs
 # on the host (Docker CLI, never a mounted socket) and writes <EXP>-<run>.faults.jsonl.
-# Fails if either side fails. Example: make chaos EXP=kill_leader DURATION=60
+# Then runs the Porcupine checker on the history (D22). Fails if the harness, the
+# injector or the check fails. Example: make chaos EXP=kill_leader DURATION=60
 DURATION ?= 60
 chaos:
 	@test -n "$(EXP)" || { echo 'usage: make chaos EXP=<name> [DURATION=60] [ARGS="--clients 10"]'; exit 2; }
@@ -90,7 +91,10 @@ chaos:
 	  --exp $(EXP) --run $$RUN --duration $(DURATION) $(ARGS); H=$$?; \
 	I=0; if [ -n "$$INJ" ]; then wait $$INJ; I=$$?; fi; \
 	echo "chaos $(EXP)-$$RUN: harness exit $$H, injector exit $$I"; \
-	[ $$H -eq 0 ] && [ $$I -eq 0 ]
+	go run ./checker chaos/out/$(EXP)-$$RUN.history.jsonl; C=$$?; \
+	echo "chaos $(EXP)-$$RUN: checker exit $$C (0 linearizable, 1 violation, 3 no verdict)"; \
+	echo "dashboard: http://127.0.0.1:3000/d/quorumkv?from=now-5m&to=now"; \
+	[ $$H -eq 0 ] && [ $$I -eq 0 ] && [ $$C -eq 0 ]
 
 # Undo every fault on every container (unpause, start, reconnect, tc and iptables). Never
 # touches volumes. For when an injector was killed outright and couldn't heal itself.

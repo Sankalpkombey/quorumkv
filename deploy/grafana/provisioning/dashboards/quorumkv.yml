@@ -1,0 +1,7 @@
+# Grafana loads every dashboard JSON in this folder at startup (and rechecks it).
+apiVersion: 1
+providers:
+  - name: quorumkv
+    type: file
+    updateIntervalSeconds: 30
+    options: {path: /var/lib/grafana/dashboards}

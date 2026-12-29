@@ -28,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 
 import grpc
 
@@ -117,6 +118,59 @@ def heal_all(log=None, reason="heal_all"):
     return healed
 
 
+class Grafana:
+    """Posts fault events as Grafana annotations (D23), best-effort.
+
+    A fault becomes a region annotation: created at its start, closed (timeEnd)
+    at its heal, so the dashboard shades exactly when it was active. Other events
+    (begin, end, sweep heals) are single-point annotations. All carry the tag
+    "qkv-fault", which the dashboard's annotation query shows.
+
+    Grafana being down must never break an experiment: the first failure prints
+    one line and turns annotations off for the rest of the run. QKV_GRAFANA=""
+    turns them off from the start.
+    """
+
+    TAG = "qkv-fault"
+
+    def __init__(self, exp, run, url=None):
+        self.url = os.environ.get("QKV_GRAFANA", "http://127.0.0.1:3000") if url is None else url
+        self.exp, self.run = exp, run
+        self.open = {}  # (name, targets) -> annotation id of a fault not yet healed
+
+    def _call(self, method, path, body):
+        if not self.url:
+            return None
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                return json.load(resp)
+        except Exception as e:  # never let Grafana break a run
+            print(f"grafana annotations off: {type(e).__name__}: {e}", flush=True)
+            self.url = ""
+            return None
+
+    def on_event(self, ev, wall):
+        ms = int(wall * 1000)
+        name, targets = ev.get("name", ""), ev.get("targets", [])
+        key = (name, tuple(targets))
+        tags = [self.TAG, self.exp, f"run-{self.run}", name]
+        what = f"{name} {' '.join(targets)}".strip()
+        if ev["event"] == "start":
+            r = self._call("POST", "/api/annotations",
+                           {"time": ms, "tags": tags, "text": f"{self.exp}: {what}"})
+            if r and "id" in r:
+                self.open[key] = r["id"]
+        elif ev["event"] == "heal" and key in self.open:
+            self._call("PATCH", f"/api/annotations/{self.open.pop(key)}",
+                       {"timeEnd": ms, "text": f"{self.exp}: {what} (healed: {ev.get('reason', '')})"})
+        else:
+            label = ev["event"] if ev["event"] != "heal" else f"heal {what} ({ev.get('reason', '')})"
+            self._call("POST", "/api/annotations",
+                       {"time": ms, "tags": tags, "text": f"{self.exp}-{self.run}: {label}"})
+
+
 class Fault:
     """One started fault and how to undo it."""
 
@@ -133,12 +187,14 @@ class Experiment:
         self.active = []
         self.end_at = None
         self.shards = ShardMap(SHARDS_FILE)
+        self.grafana = Grafana(exp, run)
 
     # ---- logging -------------------------------------------------------
     def log(self, event):
         rec = {"type": "fault", **event, "mono_ns": time.monotonic_ns(), "wall": time.time()}
         self.faults_file.write(json.dumps(rec) + "\n")
         self.faults_file.flush()  # the file is useful even if the injector dies
+        self.grafana.on_event(event, rec["wall"])
 
     # ---- time ----------------------------------------------------------
     def remaining(self):

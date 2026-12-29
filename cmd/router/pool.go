@@ -20,11 +20,11 @@ type pool struct {
 	clients map[string]kvpb.KVClient    // gRPC address -> KV stub on that connection
 }
 
-func newPool(m *shard.Map) (*pool, error) {
+func newPool(m *shard.Map, opts ...grpc.DialOption) (*pool, error) {
 	p := &pool{conns: map[string]*grpc.ClientConn{}, clients: map[string]kvpb.KVClient{}}
 	for _, g := range m.Groups() {
 		for _, addr := range m.Nodes(g) {
-			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := grpc.NewClient(addr, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
 			if err != nil {
 				p.Close()
 				return nil, fmt.Errorf("node %s: %w", addr, err)

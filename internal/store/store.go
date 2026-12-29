@@ -279,6 +279,14 @@ func (s *Store) Read(key string) (string, bool, error) {
 	return v, ok, nil
 }
 
+// ReadReady reports whether Read's local checks would pass right now: this node
+// leads the current term and that term's barrier has finished (D2). It does not
+// run VerifyLeader. For the qkv_read_ready metric only (D23), not for serving.
+func (s *Store) ReadReady() bool {
+	ready := s.readyTerm.Load()
+	return ready != 0 && ready == s.Raft.CurrentTerm() && s.Raft.State() == raft.Leader
+}
+
 // checkGroup returns ErrWrongGroup, wrapped with the key's shard and its
 // owner for the logs, if this node's group does not own the key.
 func (s *Store) checkGroup(key string) error {

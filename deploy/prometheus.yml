@@ -1,0 +1,20 @@
+# Prometheus scrapes every node and router on the Compose network (D23).
+# node/group/router labels are attached here, per target, so the Go code
+# never needs an id label of its own.
+global:
+  scrape_interval: 2s       # short, so a 2 s failover is visible on the dashboard
+  scrape_timeout: 1s
+
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - {targets: ["a1:9100"], labels: {node: a1, group: A}}
+      - {targets: ["a2:9100"], labels: {node: a2, group: A}}
+      - {targets: ["a3:9100"], labels: {node: a3, group: A}}
+      - {targets: ["b1:9100"], labels: {node: b1, group: B}}
+      - {targets: ["b2:9100"], labels: {node: b2, group: B}}
+      - {targets: ["b3:9100"], labels: {node: b3, group: B}}
+  - job_name: router
+    static_configs:
+      - {targets: ["r1:9100"], labels: {router: r1}}
+      - {targets: ["r2:9100"], labels: {router: r2}}

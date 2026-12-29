@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/Sankalpkombey/quorumkv/internal/metrics"
 	"github.com/Sankalpkombey/quorumkv/internal/shard"
 	"github.com/Sankalpkombey/quorumkv/internal/store"
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
@@ -23,6 +24,7 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":50051", "gRPC listen address (clients, router)")
+	metricsAddr := flag.String("metrics-addr", ":9100", "Prometheus /metrics listen address; empty: off")
 	nodeID := flag.String("id", "a1", "node ID, unique within the group")
 	group := flag.String("group", "A", "Raft group name")
 	raftBind := flag.String("raft-bind", "127.0.0.1:7000", "Raft listen address (other nodes)")
@@ -83,13 +85,17 @@ func main() {
 		os.Exit(1)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(metricsInterceptor))
 	kvpb.RegisterKVServer(grpcServer, newServer(logger, st))
 	kvpb.RegisterAdminServer(grpcServer, &adminServer{st: st, logger: logger})
 
 	// ctx is cancelled on shutdown, which stops the join loop.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if *metricsAddr != "" {
+		metrics.Serve(*metricsAddr, logger)
+		go watchRaftMetrics(ctx, st, logger)
+	}
 	if *join != "" {
 		go func() {
 			if err := joinCluster(ctx, logger, *join, *nodeID, *raftAdvertise); err != nil {
