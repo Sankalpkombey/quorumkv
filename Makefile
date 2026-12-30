@@ -11,14 +11,14 @@ PROTO_OUT := proto/kvpb
 VENV := chaos/.venv
 COMPOSE := docker compose -f deploy/compose.yml
 
-.PHONY: proto test venv up up-unsafe up-safe-a down wipe logs client exp load chaos heal check console
+.PHONY: proto test venv up up-unsafe up-safe-a down wipe logs client exp load chaos heal check console demo-gif demo-gif-deps
 
 # Regenerate code: Go for every proto/*.proto into proto/kvpb/; Python for the
 # client API (kv.proto) and the admin API (admin.proto, for the console's Status
 # calls) into chaos/kvpb/. protoc writes `import kv_pb2`, which only works if
 # chaos/kvpb is on the path, so sed turns it into `from kvpb import kv_pb2`.
 # command.proto is the internal Raft log format: Go only, clients never see it.
-proto:
+proto: $(VENV_OK)
 	mkdir -p $(PROTO_OUT)
 	protoc --proto_path=$(PROTO_DIR) \
 		--go_out=$(PROTO_OUT) --go_opt=paths=source_relative \
@@ -29,13 +29,18 @@ proto:
 		$(PROTO_DIR)/kv.proto $(PROTO_DIR)/admin.proto
 	sed -i -E 's/^import (kv|admin)_pb2 as/from kvpb import \1_pb2 as/' chaos/kvpb/*_pb2*.py chaos/kvpb/*.pyi
 
-# Create the Python virtualenv for chaos/ scripts and install its packages.
-venv:
+# Create the Python virtualenv for chaos/ scripts and install its packages. VENV_OK is a marker
+# file, so the venv is a real target: every target that runs chaos/.venv/bin/python depends on it,
+# a fresh clone gets the venv on first use, and pip runs again only when requirements.txt changes.
+VENV_OK := $(VENV)/.installed
+venv: $(VENV_OK)
+$(VENV_OK): chaos/requirements.txt
 	python3 -m venv $(VENV)
 	$(VENV)/bin/pip install -r chaos/requirements.txt
+	touch $@
 
 # Run all Go unit tests, then the console's Python tests (needs make venv).
-test:
+test: $(VENV_OK)
 	go test ./...
 	PYTHONPATH=chaos $(VENV)/bin/python -m unittest discover -s chaos -p '*_test.py'
 
@@ -89,7 +94,7 @@ exp:
 # injector or the check fails. Example: make chaos EXP=kill_leader DURATION=60
 # RUN=<hex> sets the run id (the console uses it to find the files); default random.
 DURATION ?= 60
-chaos:
+chaos: $(VENV_OK)
 	@test -n "$(EXP)" || { echo 'usage: make chaos EXP=<name> [DURATION=60] [ARGS="--clients 10"]'; exit 2; }
 	@test "$(EXP)" = baseline || test -f chaos/experiments/$(EXP).py || { echo "no chaos/experiments/$(EXP).py"; exit 2; }
 	@mkdir -p chaos/out
@@ -116,12 +121,12 @@ chaos:
 # CONSOLE_PORT=8081 for another port (still 127.0.0.1 only). Not ARGS: a variable set on the
 # make command line reaches every sub-make, and make chaos passes $(ARGS) to the harness.
 CONSOLE_PORT ?= 8080
-console:
+console: $(VENV_OK)
 	PYTHONPATH=chaos $(VENV)/bin/python chaos/console.py --port $(CONSOLE_PORT)
 
 # Undo every fault on every container (unpause, start, reconnect, tc and iptables). Never
 # touches volumes. For when an injector was killed outright and couldn't heal itself.
-heal:
+heal: $(VENV_OK)
 	PYTHONPATH=chaos chaos/.venv/bin/python chaos/faults.py heal
 
 # Load test through the routers (D17), e.g. make load ARGS="--threads 20 --duration 30 --group A".
@@ -136,3 +141,13 @@ load:
 check:
 	@test -n "$(FILE)" || { echo "usage: make check FILE=<history.jsonl[.gz]>"; exit 2; }
 	go build -o bin/checker ./checker && bin/checker $(FILE)
+
+# The README's demo GIF: one kill_leader run in the console, recorded in headless Chromium
+# (needs make up). Refuses a run that isn't LINEARIZABLE, or has more than 8 unknown or 7 failed in A, or any in B.
+demo-gif: $(VENV_OK)
+	PYTHONPATH=chaos $(VENV)/bin/python tools/demo_gif.py --out assets/quorumkv-demo.gif
+
+# Once: Playwright into the chaos venv, plus its headless Chromium (~150 MB in ~/.cache/ms-playwright).
+demo-gif-deps: $(VENV_OK)
+	$(VENV)/bin/pip install -r tools/requirements.txt
+	$(VENV)/bin/python -m playwright install --only-shell chromium
