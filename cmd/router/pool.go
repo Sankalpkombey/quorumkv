@@ -24,7 +24,7 @@ func newPool(m *shard.Map, opts ...grpc.DialOption) (*pool, error) {
 	p := &pool{conns: map[string]*grpc.ClientConn{}, clients: map[string]kvpb.KVClient{}}
 	for _, g := range m.Groups() {
 		for _, addr := range m.Nodes(g) {
-			conn, err := grpc.NewClient(addr, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
+			conn, err := grpc.NewClient(dialTarget(addr), append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, opts...)...)
 			if err != nil {
 				p.Close()
 				return nil, fmt.Errorf("node %s: %w", addr, err)
@@ -35,6 +35,16 @@ func newPool(m *shard.Map, opts ...grpc.DialOption) (*pool, error) {
 	}
 	return p, nil
 }
+
+// dialTarget makes gRPC look the node's name up in DNS on every connection
+// attempt (D13 addition). grpc.NewClient's default "dns" resolver caches the IP
+// and reconnects to the same IP after a drop. When Docker recreates containers
+// it can give a node's old IP to another node, and the router then talks to the
+// wrong node for as long as that connection stays up: a1's channel reached a3,
+// so every request for a1-as-leader got NOT_LEADER (seen 2026-12-30).
+// "passthrough" hands "a1:50051" to the TCP dialer unchanged, and the dialer
+// resolves it each time.
+func dialTarget(addr string) string { return "passthrough:///" + addr }
 
 // client returns the KV stub for a node's gRPC address (from the shard map
 // or a NOT_LEADER hint), or nil if the address isn't in the shard map.
