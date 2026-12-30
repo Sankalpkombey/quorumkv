@@ -1,8 +1,12 @@
 CLAUDE.md
 .claude/
-docs/
+# docs/ stays local except the two files the README links to.
+docs/*
+!docs/DECISIONS.md
+!docs/chaos-journal.md
 scripts/
 chaos/.venv/
 __pycache__/
 data/
 chaos/out/
+bin/

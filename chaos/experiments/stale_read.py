@@ -98,6 +98,8 @@ class History:
         end = time.monotonic_ns()
         outcome, result, status = get_outcome(resp=resp, err=err)
         rec.update(start_ns=start, end_ns=end, outcome=outcome, result=result, status=status)
+        if err is not None:                 # the full reason, for the journal (the checker ignores it)
+            rec["error"] = f"{err.code().name}: {err.details()}"
         self._write(rec)
         return rec
 
@@ -143,6 +145,7 @@ def attempt(ex, hist, routers, run, i, readers):
     for t in threads:
         t.start()
     time.sleep(1.0)                         # let every request reach the paused node's socket
+    unpause = time.monotonic_ns()           # docker unpause is called now; the process wakes during it
     ex.heal(f)                              # unpause
     for t in threads:
         t.join()
@@ -152,6 +155,11 @@ def attempt(ex, hist, routers, run, i, readers):
     got = [(r["status"], r["result"]) for r in results]
     stale = sum(1 for st, val in got if st == "OK" and val == v1)
     note(ex, f"attempt {i}: reads from {old} after unpause: {got}; stale reads: {stale}")
+    # When each reply came back, counted from the unpause, and why the refused ones were refused.
+    after = sorted((r["end_ns"] - unpause) / 1e6 for r in results)
+    note(ex, f"attempt {i}: replies {after[0]:.1f}-{after[-1]:.1f} ms after docker unpause was called")
+    for why in sorted({r["error"] for r in results if r.get("error")}):
+        note(ex, f"attempt {i}: refused: {why}")
     return stale > 0
 
 

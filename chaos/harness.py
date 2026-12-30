@@ -143,6 +143,7 @@ def _client_loop(i, args, run, keys, stop, out, out_lock, counts):
 
         with out_lock:  # one writer at a time, so lines never interleave
             out.write(json.dumps(rec) + "\n")
+            out.flush()  # whole lines reach the file at once, so the console can count live (D25)
             counts[(f, outcome)] = counts.get((f, outcome), 0) + 1
         if err is not None and err.code() in TRANSPORT_CODES:
             routers.switch()

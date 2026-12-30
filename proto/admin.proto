@@ -13,6 +13,10 @@ service Admin {
   // a follower answers NOT_LEADER with the leader's gRPC address in leader_hint.
   // Idempotent: a node that is already a voter at the same address gets OK.
   rpc Join(JoinRequest) returns (JoinResponse);
+
+  // Read-only snapshot of this node's Raft state, for the console's node cards
+  // (D25). Answered by every node, leader or not; changes nothing.
+  rpc Status(StatusRequest) returns (StatusResponse);
 }
 
 message JoinRequest {
@@ -23,4 +27,18 @@ message JoinRequest {
 message JoinResponse {
   Status status = 1;      // OK or NOT_LEADER
   string leader_hint = 2; // gRPC address, set with NOT_LEADER (may be empty if unknown)
+}
+
+message StatusRequest {}
+
+message StatusResponse {
+  string node_id = 1;       // e.g. "a2"
+  string group = 2;         // e.g. "A"
+  string state = 3;         // Raft state: "Leader", "Follower", "Candidate" or "Shutdown"
+  uint64 term = 4;          // current Raft term
+  uint64 commit_index = 5;  // highest log index known to be committed
+  uint64 applied_index = 6; // highest log index applied to the FSM
+  uint64 last_index = 7;    // last index in this node's log
+  string leader_id = 8;     // the leader this node knows of; empty if none
+  bool read_ready = 9;      // leader whose term's barrier finished (D2)
 }

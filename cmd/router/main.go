@@ -48,6 +48,7 @@ func main() {
 	if *metricsAddr != "" {
 		metrics.Serve(*metricsAddr, logger)
 	}
+	initRouterMetrics(shards)
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(serverMetrics(shards)))
 	kvpb.RegisterKVServer(grpcServer, newRouter(logger, shards, nodes))
 

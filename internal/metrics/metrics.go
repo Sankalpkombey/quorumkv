@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
@@ -55,4 +57,38 @@ func Outcome(resp any, err error) string {
 		return r.GetStatus().String()
 	}
 	return "OK"
+}
+
+// Outcomes is every outcome/status label value the code is expected to produce:
+// each API status except STATUS_UNSPECIFIED, plus the gRPC codes the nodes and
+// routers return (D11, D16) and Canceled (a client that gave up). Used to create
+// every series at startup with a 0, so a panel shows 0 instead of "No data"
+// before the first error. A value outside this list is still recorded; its
+// series just appears on first use.
+func Outcomes() []string {
+	out := make([]string, 0, len(kvpb.Status_name)+len(grpcOutcomes))
+	for n := int32(1); n < int32(len(kvpb.Status_name)); n++ {
+		out = append(out, kvpb.Status(n).String())
+	}
+	for _, c := range grpcOutcomes {
+		out = append(out, c.String())
+	}
+	return out
+}
+
+var grpcOutcomes = []codes.Code{
+	codes.InvalidArgument, codes.Unavailable, codes.DeadlineExceeded,
+	codes.Aborted, codes.Internal, codes.Canceled,
+}
+
+// Methods lists the method names (the label values Method returns) of the
+// given gRPC services.
+func Methods(services ...*grpc.ServiceDesc) []string {
+	var out []string
+	for _, sd := range services {
+		for _, m := range sd.Methods {
+			out = append(out, m.MethodName)
+		}
+	}
+	return out
 }

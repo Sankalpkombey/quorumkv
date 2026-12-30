@@ -2,12 +2,15 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/Sankalpkombey/quorumkv/internal/metrics"
+	"github.com/Sankalpkombey/quorumkv/internal/shard"
 	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
 
@@ -44,5 +47,50 @@ func TestOutcome(t *testing.T) {
 	}
 	if got := metrics.Method("/quorumkv.KV/CompareAndSet"); got != "CompareAndSet" {
 		t.Errorf("method: got %q", got)
+	}
+}
+
+// Every expected series exists with a 0 before any request (no "No data" panels),
+// and only the bounded set: methods x groups x outcomes.
+func TestInitRouterMetrics(t *testing.T) {
+	shards, err := shard.Load("../../deploy/shards.local.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initRouterMetrics(shards)
+
+	// series counts and value sums per metric name, from the default registry
+	fams, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, sum := map[string]int{}, map[string]float64{}
+	for _, f := range fams {
+		for _, m := range f.GetMetric() {
+			count[f.GetName()]++
+			sum[f.GetName()] += m.GetCounter().GetValue()
+		}
+	}
+
+	groups := len(shards.Groups())
+	if got, want := count["qkv_router_requests_total"], len(metrics.Methods(&kvpb.KV_ServiceDesc))*groups*len(metrics.Outcomes()); got != want {
+		t.Errorf("request series: got %d, want %d", got, want)
+	}
+	if got, want := count["qkv_router_retries_total"], groups*len(retryReasons); got != want {
+		t.Errorf("retry series: got %d, want %d", got, want)
+	}
+	for _, name := range []string{"qkv_router_requests_total", "qkv_router_retries_total"} {
+		if sum[name] != 0 {
+			t.Errorf("%s: values sum to %v, want all 0", name, sum[name])
+		}
+	}
+}
+
+// Outcomes covers every API status except UNSPECIFIED, and the gRPC codes we return.
+func TestOutcomes(t *testing.T) {
+	got := strings.Join(metrics.Outcomes(), ",")
+	want := "OK,NOT_FOUND,NOT_LEADER,WRONG_GROUP,CAS_FAILED,InvalidArgument,Unavailable,DeadlineExceeded,Aborted,Internal,Canceled"
+	if got != want {
+		t.Errorf("Outcomes() = %s\nwant          %s", got, want)
 	}
 }

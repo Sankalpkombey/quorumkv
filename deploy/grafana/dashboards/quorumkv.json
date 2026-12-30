@@ -66,7 +66,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "sum by (group) (rate(qkv_router_requests_total{outcome=~\"OK|NOT_FOUND|CAS_FAILED\"}[10s]))",
+          "expr": "sum by (group) (rate(qkv_router_requests_total{outcome=~\"OK|NOT_FOUND|CAS_FAILED\"}[10s])) or on() vector(0)",
           "legendFormat": "{{group}}"
         }
       ],
@@ -109,7 +109,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "sum by (group, outcome) (rate(qkv_router_requests_total{outcome!~\"OK|NOT_FOUND|CAS_FAILED\"}[10s]))",
+          "expr": "sum by (group, outcome) (rate(qkv_router_requests_total{outcome!~\"OK|NOT_FOUND|CAS_FAILED\"}[10s])) or on() vector(0)",
           "legendFormat": "{{group}} {{outcome}}"
         }
       ],
@@ -204,7 +204,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "sum by (group, reason) (rate(qkv_router_retries_total[10s]))",
+          "expr": "sum by (group, reason) (rate(qkv_router_retries_total[10s])) or on() vector(0)",
           "legendFormat": "{{group}} {{reason}}"
         }
       ],
@@ -419,7 +419,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "max by (group) (increase(qkv_raft_leader_changes_total[30s]))",
+          "expr": "max by (group) (increase(qkv_raft_leader_changes_total[30s])) or on() vector(0)",
           "legendFormat": "{{group}}"
         }
       ],
@@ -462,7 +462,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "qkv_raft_commit_index - qkv_raft_applied_index",
+          "expr": "clamp_min(qkv_raft_commit_index - qkv_raft_applied_index, 0)",
           "legendFormat": "{{node}}"
         }
       ],
@@ -505,7 +505,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "sum by (group) (rate(qkv_router_attempts_count[10s])) - sum by (group) (rate(qkv_router_attempts_bucket{le=~\"1|1.0\"}[10s]))",
+          "expr": "(sum by (group) (rate(qkv_router_attempts_count[10s])) - sum by (group) (rate(qkv_router_attempts_bucket{le=~\"1|1.0\"}[10s]))) or on() vector(0)",
           "legendFormat": "{{group}}"
         }
       ],
@@ -548,7 +548,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "sum by (group, status) (rate(qkv_requests_total[10s]))",
+          "expr": "sum by (group, status) (rate(qkv_requests_total[10s])) or on() vector(0)",
           "legendFormat": "{{group}} {{status}}"
         }
       ],

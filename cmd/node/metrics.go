@@ -18,6 +18,7 @@ import (
 
 	"github.com/Sankalpkombey/quorumkv/internal/metrics"
 	"github.com/Sankalpkombey/quorumkv/internal/store"
+	"github.com/Sankalpkombey/quorumkv/proto/kvpb"
 )
 
 var (
@@ -53,6 +54,18 @@ var (
 // that comes and goes within one interval can be missed; leader changes can't,
 // since they are counted as events.
 const pollInterval = time.Second
+
+// initNodeMetrics creates every expected request series with a 0, so the
+// dashboard shows 0 rather than "No data" until the first error. Bounded:
+// 5 methods (KV + Admin Join) x outcomes.
+func initNodeMetrics() {
+	for _, m := range metrics.Methods(&kvpb.KV_ServiceDesc, &kvpb.Admin_ServiceDesc) {
+		for _, o := range metrics.Outcomes() {
+			requests.WithLabelValues(m, o).Add(0)
+		}
+		requestDuration.WithLabelValues(m)
+	}
+}
 
 // metricsInterceptor counts every request and its latency, labelled only by
 // method and reply status.

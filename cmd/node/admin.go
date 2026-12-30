@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -23,6 +24,30 @@ type adminServer struct {
 
 	st     *store.Store
 	logger *slog.Logger
+	nodeID string
+	group  string
+}
+
+// Status reports this node's Raft state (D25). Read-only: it takes no locks of
+// the FSM and starts no Raft operation, so it answers even without a quorum.
+func (a *adminServer) Status(ctx context.Context, _ *kvpb.StatusRequest) (*kvpb.StatusResponse, error) {
+	stats := a.st.Raft.Stats()
+	num := func(k string) uint64 {
+		n, _ := strconv.ParseUint(stats[k], 10, 64)
+		return n
+	}
+	_, leaderID := a.st.Raft.LeaderWithID()
+	return &kvpb.StatusResponse{
+		NodeId:       a.nodeID,
+		Group:        a.group,
+		State:        a.st.Raft.State().String(),
+		Term:         a.st.Raft.CurrentTerm(),
+		CommitIndex:  num("commit_index"),
+		AppliedIndex: a.st.Raft.AppliedIndex(),
+		LastIndex:    a.st.Raft.LastIndex(),
+		LeaderId:     string(leaderID),
+		ReadReady:    a.st.ReadReady(),
+	}, nil
 }
 
 // Join adds req.NodeId as a voter. It is idempotent, so a joining node can

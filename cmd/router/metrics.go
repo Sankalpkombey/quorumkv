@@ -41,6 +41,29 @@ var (
 	}, []string{"group", "reason"})
 )
 
+// retryReasons are the reasons expected in normal failovers (D16), created at
+// startup together with the request series.
+var retryReasons = []string{"not_leader_hint", "not_leader", "Unavailable", "DeadlineExceeded"}
+
+// initRouterMetrics creates every expected series with a 0, so the dashboard
+// shows 0 rather than "No data" until the first error or retry. Bounded:
+// 4 methods x groups x outcomes. Requests without a key (group "none") are
+// left to appear on first use.
+func initRouterMetrics(shards *shard.Map) {
+	for _, g := range shards.Groups() {
+		for _, m := range metrics.Methods(&kvpb.KV_ServiceDesc) {
+			for _, o := range metrics.Outcomes() {
+				routerRequests.WithLabelValues(m, g, o).Add(0)
+			}
+			routerDuration.WithLabelValues(m, g)
+			routerAttempts.WithLabelValues(m, g)
+		}
+		for _, r := range retryReasons {
+			routerRetries.WithLabelValues(g, r).Add(0)
+		}
+	}
+}
+
 // attemptsKey is the context key for a request's attempt counter.
 type attemptsKey struct{}
 

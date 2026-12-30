@@ -85,9 +85,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	initNodeMetrics()
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(metricsInterceptor))
 	kvpb.RegisterKVServer(grpcServer, newServer(logger, st))
-	kvpb.RegisterAdminServer(grpcServer, &adminServer{st: st, logger: logger})
+	kvpb.RegisterAdminServer(grpcServer, &adminServer{st: st, logger: logger, nodeID: *nodeID, group: *group})
 
 	// ctx is cancelled on shutdown, which stops the join loop.
 	ctx, cancel := context.WithCancel(context.Background())

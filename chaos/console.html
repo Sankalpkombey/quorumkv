@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>quorumkv console</title>
+<!-- quorumkv console (D25): the first layout, with Catppuccin Mocha colours and a monospace font.
+     The page never scrolls; at small heights only the experiments list does. No external files.
+     Every value from the server is inserted with textContent. -->
+<style>
+  :root {
+    --bg: #1e1e2e; --panel: #181825; --line: #45475a; --surface: #313244; --text: #cdd6f4; --muted: #7f849c;
+    --ok: #a6e3a1; --warn: #f9e2af; --bad: #f38ba8; --accent: #89b4fa; --leader: #a6e3a1; --grey: #a6adc8;
+    --font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 13px/1.45 var(--font); background: var(--bg); color: var(--text);
+         display: flex; flex-direction: column; overflow: hidden; }
+  [hidden] { display: none !important; }
+  header { flex: none; display: flex; align-items: center; gap: 16px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; }
+  header .tag { color: var(--muted); }
+  header .spacer { flex: 1; }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(380px, 1fr) minmax(420px, 1.25fr); gap: 16px; padding: 14px 20px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; min-height: 0; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  section h2 .sub { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 8px; }
+  .col { min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+  button { font: inherit; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.danger { border-color: #7a4a5a; background: #3a2a35; }
+  :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); }
+
+  .groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .group h3 { font-size: 13px; margin: 0 0 6px; }
+  .card { border: 1px solid var(--line); border-radius: 4px; padding: 6px 9px; margin-bottom: 6px; }
+  .card.leader { border-color: var(--leader); }
+  .card.down { border-color: var(--bad); opacity: .85; }
+  .card .top { display: flex; justify-content: space-between; gap: 6px; font-weight: 600; white-space: nowrap; }
+  .card .lead { color: var(--muted); font-weight: 400; font-size: 11.5px; margin-left: 8px; }
+  .card .meta { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill { font-size: 11px; padding: 0 7px; border-radius: 9px; font-weight: 600; }
+  .pill.Leader { background: #2c3e32; color: var(--ok); }
+  .pill.Follower { background: #2a3350; color: var(--accent); }
+  .pill.Candidate { background: #45402f; color: var(--warn); }
+  .pill.down { background: #45293a; color: var(--bad); }
+  .routers { display: flex; gap: 8px; margin-top: 2px; }
+
+  /* experiments: one line each; the panel is the only thing that may scroll */
+  #expSection { flex: 1; display: flex; flex-direction: column; }
+  #expList { flex: 1; min-height: 0; overflow: auto; }
+  .exp { display: flex; align-items: center; gap: 12px; padding: 7px 4px; border-top: 1px solid var(--line); }
+  .exp:first-child { border-top: 0; }
+  .exp:hover, .exp:focus-within { background: rgba(49,50,68,.5); }
+  .exp .name { font-weight: 600; flex: none; min-width: 17ch; }
+  .exp .desc { color: var(--muted); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exp button { flex: none; }
+  .divider { border-top: 3px double var(--line); margin: 4px 0 0; }
+  .exp.warn .name { color: var(--warn); }
+  .exp.warn button { border-color: #7a6d45; color: var(--warn); }
+  .confirm { border: 1px solid var(--warn); border-radius: 4px; padding: 8px 10px; margin: 2px 0 6px; }
+  .confirm p { margin: 0 0 8px; font-size: 12px; }
+  .confirm button { margin-right: 8px; }
+  .confirm .go { border-color: var(--warn); color: var(--warn); }
+
+  #tip { position: fixed; z-index: 10; max-width: 440px; background: var(--panel); border: 1px solid var(--accent); border-radius: 4px;
+         padding: 7px 10px; font-size: 12px; pointer-events: none; }
+  #tip div + div { margin-top: 4px; }
+  #tip .label { color: var(--muted); }
+
+  /* run panel */
+  #runSection { flex: 1; display: flex; flex-direction: column; }
+  #job { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .status { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .state { font-weight: 700; }
+  .state.running { color: var(--accent); } .state.passed, .state.healed { color: var(--ok); }
+  .state.failed, .state.error { color: var(--bad); } .state.stopped { color: var(--grey); }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 10px 0; flex: none; }
+  .bar div { height: 100%; background: var(--accent); width: 0; transition: width .5s; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  td.unknown { color: var(--warn); } td.failed { color: var(--bad); }
+  .verdict { font-size: 16px; font-weight: 700; margin: 10px 0 4px; min-height: 1.4em; }
+  .verdict.linearizable { color: var(--ok); } .verdict.violation { color: var(--bad); }
+  .verdict.noverdict, .verdict.healed, .verdict.stopped { color: var(--grey); }
+  .verdict.nottriggered { color: var(--warn); }
+  .faults { font-size: 12px; margin: 8px 0; padding-left: 20px; max-height: 8.5em; overflow: auto; flex: none; }
+  .faults li { margin: 1px 0; }
+  pre { flex: 1; min-height: 80px; background: #11111b; border: 1px solid var(--line); border-radius: 4px; padding: 8px; overflow: auto;
+        font: 12px/1.4 var(--font); margin: 4px 0 0; white-space: pre-wrap; }
+  .kv { display: grid; grid-template-columns: 90px 1fr 1fr auto; gap: 8px; }
+  input, select { font: inherit; background: #11111b; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; min-width: 0; }
+  .kvout { font-size: 12px; margin-top: 8px; white-space: pre; overflow: hidden; max-height: 2.9em; }
+  .recent { margin: 0; padding-left: 20px; }
+  .recent li { font-size: 12px; margin: 2px 0; }
+  .v-linearizable { color: var(--ok); } .v-violation { color: var(--bad); } .v-grey { color: var(--grey); } .v-warn { color: var(--warn); }
+  .n-failed { color: var(--bad); } .n-unknown { color: var(--warn); }
+  .err { color: var(--bad); font-size: 13px; margin-top: 6px; min-height: 1em; flex: none; }
+
+  @media (max-height: 820px) {
+    body { font-size: 12px; }
+    main { padding: 10px 14px; gap: 12px; }
+    .col { gap: 10px; }
+    section { padding: 9px 12px; }
+    section h2 { margin-bottom: 6px; }
+    .card { padding: 3px 8px; margin-bottom: 4px; }
+    .exp { padding: 4px 4px; }
+    .faults { max-height: 6em; margin: 4px 0; }
+    .verdict { margin: 6px 0 2px; }
+  }
+</style>
+</head>
+<body>
+<script>if (location.search.includes("shot")) document.write('<img src="/api/hold" alt="" hidden>');</script>
+<header>
+  <h1>quorumkv</h1>
+  <span class="tag">linearizable per key, under faults</span>
+  <span class="spacer"></span>
+  <a href="http://127.0.0.1:3000/d/quorumkv" target="_blank" rel="noopener">Grafana</a>
+  <button id="heal" class="danger" title="make heal: unpause, start, reconnect, remove tc/iptables faults">Heal everything</button>
+</header>
+
+<main>
+  <div class="col">
+    <section>
+      <h2>Cluster <span id="clusterAge" class="muted"></span></h2>
+      <div class="groups" id="groups"></div>
+      <div class="routers" id="routers"></div>
+    </section>
+
+    <section id="expSection">
+      <h2>Experiments <span class="sub muted"><span id="dur">40</span> s each · fault on A at ~10 s · B is the control</span></h2>
+      <div id="expList">
+        <div id="exps"></div>
+        <div class="divider"></div>
+        <div class="exp warn" id="staleRow" tabindex="0">
+          <span class="name">stale_read</span>
+          <span class="desc">force a stale read (restarts A)</span>
+          <button id="staleBtn">Run</button>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Key-value (through the routers)</h2>
+      <div class="kv">
+        <select id="kvOp"><option>put</option><option>get</option><option>delete</option></select>
+        <input id="kvKey" placeholder="key" maxlength="256">
+        <input id="kvVal" placeholder="value (put)" maxlength="4096">
+        <button id="kvGo">Send</button>
+      </div>
+      <div class="kvout" id="kvOut"></div>
+    </section>
+  </div>
+
+  <div class="col">
+    <section id="runSection">
+      <h2>Run</h2>
+      <div id="noJob" class="muted">Nothing has run yet. Pick an experiment.</div>
+      <div id="job" hidden>
+        <div class="status">
+          <span class="name" id="jobName" style="font-weight:600"></span>
+          <span class="state" id="jobState"></span>
+          <span class="muted" id="jobTime"></span>
+          <span class="spacer" style="flex:1"></span>
+          <a id="jobGrafana" target="_blank" rel="noopener">Grafana for this run</a>
+          <button id="stop" class="danger">Stop</button>
+        </div>
+        <div class="bar"><div id="bar"></div></div>
+        <table id="countsTable">
+          <thead><tr><th>Group</th><th>ok</th><th>failed</th><th>unknown</th></tr></thead>
+          <tbody id="counts"></tbody>
+        </table>
+        <div class="verdict" id="verdict"></div>
+        <div class="muted" id="summary"></div>
+        <ul class="faults" id="faults"></ul>
+        <pre id="log"></pre>
+      </div>
+      <div class="err" id="err"></div>
+    </section>
+
+    <section>
+      <h2>Recent runs</h2>
+      <ul class="recent" id="recent"><li class="muted">none yet</li></ul>
+    </section>
+  </div>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+"use strict";
+const API = 3;                       // must match API in console.py
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = String(text); return e; };
+const num = (n) => Number(n || 0).toLocaleString("en-US");
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-QKV-Console": "1"},
+                              body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+function showErr(e) { $("err").textContent = e ? String(e.message || e) : ""; }
+
+// ---- verdicts: only from the checker's result for this run; heals are never checked
+function verdictOf(j) {
+  if (j.kind === "heal" || j.name === "heal")
+    return j.state === "running" ? ["", ""] : j.state === "passed" ? ["HEALED", "healed"] : ["HEAL FAILED", "violation"];
+  if (j.state === "running") return ["", ""];
+  if (j.state === "stopped") return ["STOPPED", "stopped"];
+  if (j.kind === "stale") {          // the demo is meant to break linearizability
+    if (j.verdict === "violation")
+      return [`✘ NOT LINEARIZABLE · ${j.stale ?? "?"} stale read${j.stale === 1 ? "" : "s"} (expected)`, "violation"];
+    if (j.verdict === "not triggered") return ["DEMO DIDN'T TRIGGER", "nottriggered"];
+  }
+  if (j.verdict === "linearizable") return ["✔ LINEARIZABLE", "linearizable"];
+  if (j.verdict === "violation") return ["✘ NOT LINEARIZABLE", "violation"];
+  return ["NO VERDICT", "noverdict"];
+}
+
+// ---- tooltip: hover and keyboard focus
+const tip = $("tip");
+function showTip(target, rows) {
+  tip.replaceChildren();
+  for (const [label, text] of rows) { const d = el("div"); if (label) d.append(el("span", "label", label + " ")); d.append(document.createTextNode(text)); tip.append(d); }
+  tip.hidden = false;
+  const r = target.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  let x = r.right + 10, y = r.top;
+  if (x + t.width > innerWidth - 8) x = Math.max(8, Math.min(r.left + 40, innerWidth - t.width - 8));
+  if (x < r.right && x + t.width > r.left) y = r.bottom + 4;           // no room beside it: below
+  if (y + t.height > innerHeight - 8) y = Math.max(8, r.top - t.height - 4);
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.hidden = true; };
+function withTip(row, rows) {
+  row.setAttribute("aria-describedby", "tip");
+  row.addEventListener("mouseenter", () => showTip(row, rows));
+  row.addEventListener("focusin", () => showTip(row, rows));
+  row.addEventListener("mouseleave", () => { if (!row.contains(document.activeElement)) hideTip(); });
+  row.addEventListener("focusout", hideTip);
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
+
+// ---- cluster cards, refreshed every second
+async function pollCluster() {
+  try {
+    const c = await (await fetch("/api/cluster")).json();
+    const groups = {};
+    for (const n of c.nodes) (groups[n.group] ||= []).push(n);
+    const box = $("groups"); box.replaceChildren();
+    for (const g of Object.keys(groups).sort()) {
+      const col = el("div", "group"); col.append(el("h3", "", `Group ${g}`));
+      for (const n of groups[g]) {
+        const up = n.reachable;
+        const card = el("div", "card" + (up && n.state === "Leader" ? " leader" : "") + (up ? "" : " down"));
+        const top = el("div", "top"), who = el("span", "", n.id);
+        if (up) who.append(el("span", "lead", n.leader ? `→ leader ${n.leader}` : "→ no leader"));
+        top.append(who);
+        top.append(el("span", "pill " + (up ? n.state : "down"),
+          up ? n.state + (n.state === "Leader" ? (n.ready ? " · ready" : " · not ready") : "")
+             : (n.error === "DEADLINE_EXCEEDED" ? "no answer (paused?)" : "unreachable")));
+        card.append(top);
+        card.append(el("div", "meta", up
+          ? `term ${n.term} · commit ${n.commit} · applied ${n.applied}`
+          : (n.error || "")));
+        col.append(card);
+      }
+      box.append(col);
+    }
+    const rs = $("routers"); rs.replaceChildren();
+    for (const r of c.routers) rs.append(el("span", "pill " + (r.reachable ? "Follower" : "down"), `${r.id} ${r.reachable ? "up" : "down"}`));
+    $("clusterAge").textContent = c.at ? `· updated ${new Date(c.at * 1000).toLocaleTimeString()}` : "";
+  } catch (e) { $("clusterAge").textContent = "· console unreachable"; }
+}
+
+// ---- experiments: one line each, predictions in the tooltip
+function started() { since = 0; logLines = []; jobId = null; showErr(); hideTip(); pollJob(); }
+async function loadExperiments() {
+  const d = await (await fetch("/api/experiments")).json();
+  if (d.api !== API) showErr(`This console server is older than the page (API ${d.api ?? 1}, page ${API}): stop it with Ctrl-C and run make console again.`);
+  $("dur").textContent = d.duration;
+  const box = $("exps"); box.replaceChildren();
+  for (const x of d.experiments) {
+    const row = el("div", "exp"); row.tabIndex = 0;
+    const b = el("button", "runBtn", "Run");
+    b.setAttribute("aria-label", "Run " + x.name);
+    b.onclick = () => post("/api/run", {exp: x.name}).then(started).catch(showErr);
+    row.append(el("span", "name", x.name), el("span", "desc", x.fault), b);
+    withTip(row, [["", x.desc], ["Predicted:", x.prediction], ["Journal result:", x.result]]);
+    box.append(row);
+  }
+  withTip($("staleRow"), [["", d.stale], ["Expected:", "1+ stale read, flagged by the checker: NOT LINEARIZABLE."],
+                          ["Note:", "group A restarts twice and is unavailable for a few seconds each time."]]);
+}
+
+// stale_read needs a confirm, since it restarts group A
+let confirmBox = null;
+$("staleBtn").onclick = () => {
+  if (confirmBox) return;
+  hideTip();
+  confirmBox = el("div", "confirm"); confirmBox.setAttribute("role", "alertdialog"); confirmBox.setAttribute("aria-label", "Confirm the stale-read demo");
+  confirmBox.append(el("p", "", "This restarts group A's three nodes with --unsafe-reads, pauses its leader to force a stale read, then restores safe reads (make heal, make up). Group A is unavailable for a few seconds at each restart."));
+  const go = el("button", "go", "Restart A and run the demo"), no = el("button", "", "Cancel");
+  const close = () => { confirmBox.remove(); confirmBox = null; $("staleBtn").focus(); };
+  go.onclick = () => { confirmBox.remove(); confirmBox = null; post("/api/stale-read").then(started).catch(showErr); };
+  no.onclick = close;
+  confirmBox.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+  confirmBox.append(go, no);
+  $("staleRow").after(confirmBox); go.focus();
+  confirmBox.scrollIntoView({block: "nearest"});
+};
+$("heal").onclick = () => post("/api/heal").then(started).catch(showErr);
+$("stop").onclick = () => post("/api/stop").catch(showErr);
+
+// ---- the current job, polled with a cursor: the server sends only lines after `since`
+let since = 0, logLines = [], jobId = null;
+async function pollJob() {
+  try {
+    const d = await (await fetch(`/api/job?since=${since}`)).json();
+    const j = d.job;
+    renderRecent(d.recent);
+    if (!j) return;
+    if (j.id !== jobId) {           // a new job: start its lines from 0 on the next poll
+      const first = jobId === null && since === 0;
+      jobId = j.id; logLines = []; $("log").textContent = "";
+      if (!first) { since = 0; return; }
+    }
+    $("noJob").hidden = true; $("job").hidden = false;
+    const running = j.state === "running";
+    const isHeal = j.kind === "heal" || j.name === "heal";
+    document.querySelectorAll(".runBtn, #staleBtn, #heal").forEach(b => b.disabled = running);
+    if (running && confirmBox) { confirmBox.remove(); confirmBox = null; }
+    $("stop").hidden = !running;
+    $("jobName").textContent = j.name;
+    const st = $("jobState");
+    const stText = isHeal && j.state === "passed" ? "healed" : j.state;
+    st.textContent = stText; st.className = "state " + stText;
+    const elapsed = ((j.ended || Date.now() / 1000) - j.started);
+    $("jobTime").textContent = `${elapsed.toFixed(0)} s`;
+    $("bar").style.width = (!running ? 100 : j.kind === "chaos" ? Math.min(100, 100 * elapsed / (j.duration + 30)) : 50) + "%";
+    const ga = $("jobGrafana"); ga.href = j.grafana; ga.hidden = isHeal;
+
+    $("countsTable").hidden = isHeal;
+    const tb = $("counts"); tb.replaceChildren();
+    for (const [g, c] of Object.entries(j.counts)) {
+      const tr = el("tr"); tr.append(el("td", "", g), el("td", "", num(c.ok)), el("td", c.failed ? "failed" : "", num(c.failed)),
+                                    el("td", c.unknown ? "unknown" : "", num(c.unknown)));
+      tb.append(tr);
+    }
+    const [vt, vc] = verdictOf(j);
+    const v = $("verdict"); v.textContent = vt; v.className = "verdict " + vc;
+    $("summary").textContent = running ? "" : (j.summary || "");
+
+    const fl = $("faults"); fl.replaceChildren();
+    for (const f of j.faults) {
+      if (!["start", "heal", "note"].includes(f.event)) continue;
+      const t = f.wall ? new Date(f.wall * 1000).toLocaleTimeString() : "";
+      fl.append(el("li", "", `${t}  ${f.event}: ${f.name}${f.targets && f.targets.length ? " " + f.targets.join(",") : ""}${f.reason ? " (" + f.reason + ")" : ""}`));
+    }
+    fl.hidden = !fl.childElementCount;
+    fl.scrollTop = fl.scrollHeight;
+
+    if (j.lines.length) {
+      const log = $("log"); const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+      logLines.push(...j.lines); if (logLines.length > 3000) logLines = logLines.slice(-3000);
+      log.textContent = logLines.join("\n");
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    }
+    since = j.next;
+  } catch (e) { /* the console may be restarting; try again next second */ }
+}
+
+function renderRecent(list) {
+  const ul = $("recent"); ul.replaceChildren();
+  if (!list || !list.length) { ul.append(el("li", "muted", "none yet")); return; }
+  for (const r of list) {
+    const li = el("li");
+    li.append(document.createTextNode(`${new Date(r.ended * 1000).toLocaleTimeString()}  ${r.name}: `));
+    const [vt, vc] = verdictOf(r);
+    li.append(el("span", {linearizable: "v-linearizable", violation: "v-violation", nottriggered: "v-warn"}[vc] || "v-grey", vt.replace(/^[✔✘] /, "")));
+    if (r.kind !== "heal" && r.name !== "heal" && r.counts) {
+      li.append(document.createTextNode(" · "));
+      Object.entries(r.counts).forEach(([g, c], i) => {
+        if (i) li.append(document.createTextNode("; "));
+        li.append(document.createTextNode(`${g}: ${num(c.ok)} ok, `),
+                  el("span", c.failed ? "n-failed" : "", `${num(c.failed)} failed`), document.createTextNode(", "),
+                  el("span", c.unknown ? "n-unknown" : "", `${num(c.unknown)} unknown`));
+      });
+      li.append(document.createTextNode("  "));
+      const a = el("a", "", "Grafana"); a.href = r.grafana; a.target = "_blank"; a.rel = "noopener"; li.append(a);
+    }
+    ul.append(li);
+  }
+}
+
+// ---- key-value panel
+$("kvGo").onclick = async () => {
+  const op = $("kvOp").value, key = $("kvKey").value, value = $("kvVal").value;
+  try {
+    const r = await post("/api/kv", {op, key, value});
+    let s = `${op} ${key} → ${r.status}`;
+    if (r.value !== undefined) s += ` "${r.value}"`;
+    if (r.outcome) s += `  (outcome ${r.outcome}, seq ${r.seq})`;
+    s += `  [group ${r.group}]`;
+    $("kvOut").textContent = s + "\n" + $("kvOut").textContent;
+  } catch (e) { $("kvOut").textContent = `error: ${e.message}\n` + $("kvOut").textContent; }
+};
+
+addEventListener("resize", () => { const log = $("log"); log.scrollTop = log.scrollHeight; });   // re-wrapped: stay at the bottom
+loadExperiments().catch(showErr);
+pollCluster(); pollJob();
+setInterval(pollCluster, 1000);
+setInterval(pollJob, 1000);
+</script>
+</body>
+</html>

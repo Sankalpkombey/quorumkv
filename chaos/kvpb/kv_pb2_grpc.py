@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from kvpb import kv_pb2 as kvpb_dot_kv__pb2
+from kvpb import kv_pb2 as kv__pb2
 
 GRPC_GENERATED_VERSION = '1.86.0'
 GRPC_VERSION = grpc.__version__
@@ -18,7 +18,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + ' but the generated code in kvpb/kv_pb2_grpc.py depends on'
+        + ' but the generated code in kv_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -36,23 +36,23 @@ class KVStub:
         """
         self.Put = channel.unary_unary(
                 '/quorumkv.KV/Put',
-                request_serializer=kvpb_dot_kv__pb2.PutRequest.SerializeToString,
-                response_deserializer=kvpb_dot_kv__pb2.PutResponse.FromString,
+                request_serializer=kv__pb2.PutRequest.SerializeToString,
+                response_deserializer=kv__pb2.PutResponse.FromString,
                 _registered_method=True)
         self.Get = channel.unary_unary(
                 '/quorumkv.KV/Get',
-                request_serializer=kvpb_dot_kv__pb2.GetRequest.SerializeToString,
-                response_deserializer=kvpb_dot_kv__pb2.GetResponse.FromString,
+                request_serializer=kv__pb2.GetRequest.SerializeToString,
+                response_deserializer=kv__pb2.GetResponse.FromString,
                 _registered_method=True)
         self.Delete = channel.unary_unary(
                 '/quorumkv.KV/Delete',
-                request_serializer=kvpb_dot_kv__pb2.DeleteRequest.SerializeToString,
-                response_deserializer=kvpb_dot_kv__pb2.DeleteResponse.FromString,
+                request_serializer=kv__pb2.DeleteRequest.SerializeToString,
+                response_deserializer=kv__pb2.DeleteResponse.FromString,
                 _registered_method=True)
         self.CompareAndSet = channel.unary_unary(
                 '/quorumkv.KV/CompareAndSet',
-                request_serializer=kvpb_dot_kv__pb2.CompareAndSetRequest.SerializeToString,
-                response_deserializer=kvpb_dot_kv__pb2.CompareAndSetResponse.FromString,
+                request_serializer=kv__pb2.CompareAndSetRequest.SerializeToString,
+                response_deserializer=kv__pb2.CompareAndSetResponse.FromString,
                 _registered_method=True)
 
 
@@ -88,23 +88,23 @@ def add_KVServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'Put': grpc.unary_unary_rpc_method_handler(
                     servicer.Put,
-                    request_deserializer=kvpb_dot_kv__pb2.PutRequest.FromString,
-                    response_serializer=kvpb_dot_kv__pb2.PutResponse.SerializeToString,
+                    request_deserializer=kv__pb2.PutRequest.FromString,
+                    response_serializer=kv__pb2.PutResponse.SerializeToString,
             ),
             'Get': grpc.unary_unary_rpc_method_handler(
                     servicer.Get,
-                    request_deserializer=kvpb_dot_kv__pb2.GetRequest.FromString,
-                    response_serializer=kvpb_dot_kv__pb2.GetResponse.SerializeToString,
+                    request_deserializer=kv__pb2.GetRequest.FromString,
+                    response_serializer=kv__pb2.GetResponse.SerializeToString,
             ),
             'Delete': grpc.unary_unary_rpc_method_handler(
                     servicer.Delete,
-                    request_deserializer=kvpb_dot_kv__pb2.DeleteRequest.FromString,
-                    response_serializer=kvpb_dot_kv__pb2.DeleteResponse.SerializeToString,
+                    request_deserializer=kv__pb2.DeleteRequest.FromString,
+                    response_serializer=kv__pb2.DeleteResponse.SerializeToString,
             ),
             'CompareAndSet': grpc.unary_unary_rpc_method_handler(
                     servicer.CompareAndSet,
-                    request_deserializer=kvpb_dot_kv__pb2.CompareAndSetRequest.FromString,
-                    response_serializer=kvpb_dot_kv__pb2.CompareAndSetResponse.SerializeToString,
+                    request_deserializer=kv__pb2.CompareAndSetRequest.FromString,
+                    response_serializer=kv__pb2.CompareAndSetResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -132,8 +132,8 @@ class KV:
             request,
             target,
             '/quorumkv.KV/Put',
-            kvpb_dot_kv__pb2.PutRequest.SerializeToString,
-            kvpb_dot_kv__pb2.PutResponse.FromString,
+            kv__pb2.PutRequest.SerializeToString,
+            kv__pb2.PutResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -159,8 +159,8 @@ class KV:
             request,
             target,
             '/quorumkv.KV/Get',
-            kvpb_dot_kv__pb2.GetRequest.SerializeToString,
-            kvpb_dot_kv__pb2.GetResponse.FromString,
+            kv__pb2.GetRequest.SerializeToString,
+            kv__pb2.GetResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -186,8 +186,8 @@ class KV:
             request,
             target,
             '/quorumkv.KV/Delete',
-            kvpb_dot_kv__pb2.DeleteRequest.SerializeToString,
-            kvpb_dot_kv__pb2.DeleteResponse.FromString,
+            kv__pb2.DeleteRequest.SerializeToString,
+            kv__pb2.DeleteResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -213,8 +213,8 @@ class KV:
             request,
             target,
             '/quorumkv.KV/CompareAndSet',
-            kvpb_dot_kv__pb2.CompareAndSetRequest.SerializeToString,
-            kvpb_dot_kv__pb2.CompareAndSetResponse.FromString,
+            kv__pb2.CompareAndSetRequest.SerializeToString,
+            kv__pb2.CompareAndSetResponse.FromString,
             options,
             channel_credentials,
             insecure,
